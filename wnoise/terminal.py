@@ -8,10 +8,12 @@ import shutil
 import sys
 import time
 import unicodedata
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .library import Track
+from .player import LayerControls
 from .settings import MAX_VOL, clamp_vol
 
 try:
@@ -79,6 +81,40 @@ def vol_bar(vol: int, width: int = 8) -> str:
     ratio = clamp_vol(vol) / MAX_VOL
     filled = int(round(ratio * width))
     return "█" * filled + "░" * (width - filled)
+
+
+def print_playback_status(
+    layers: Sequence[LayerControls],
+    *,
+    mix_mode: bool,
+    selected: int,
+    elapsed: float,
+    remaining: float | None,
+    previous_width: int,
+) -> int:
+    columns = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
+    state = "⏸" if all(layer.paused for layer in layers) else "∞"
+    timer = f"  定时 {format_duration(remaining)}" if remaining is not None else ""
+
+    if mix_mode:
+        segments = []
+        for index, layer in enumerate(layers):
+            mark = ">" if index == selected else " "
+            volume = "M" if layer.muted else f"{layer.base_volume}%"
+            name = truncate_display(layer.track.name, 14)
+            segments.append(f"{mark}{index+1}:{name}({volume})")
+        title = " | ".join(segments)
+    else:
+        layer = layers[0]
+        volume = "静音" if layer.muted else f"{layer.base_volume}% {vol_bar(layer.base_volume)}"
+        name = truncate_display(layer.track.name, max(12, columns - 34 - len(timer)))
+        title = f"{name}  [{volume}]"
+
+    line = truncate_display(f"{state} {title}  {format_duration(elapsed)}{timer}", columns)
+    width = display_width(line)
+    sys.stdout.write("\r" + line + " " * max(0, previous_width - width))
+    sys.stdout.flush()
+    return width
 
 
 class TerminalInput:

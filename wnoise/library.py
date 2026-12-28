@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from tempfile import NamedTemporaryFile
 from dataclasses import dataclass, field
+from os import stat_result
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from .settings import DEFAULT_VOL, audio_process_env, clamp_vol
@@ -76,6 +77,11 @@ def save_meta(lib_dir: Path, meta: dict[str, Any]) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
+def _cache_duration(entry: dict[str, Any], duration: float, stat: stat_result) -> None:
+    # 文件大小和修改时间随时长一起保存，供扫描时判断缓存是否过期。
+    entry.update(duration=duration, size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+
+
 def edit_track_metadata(
     lib_dir: Path,
     path: Path,
@@ -104,8 +110,7 @@ def edit_track_metadata(
                     updated_tags.append(item)
         entry["tags"] = updated_tags
     if duration is not None:
-        stat = path.stat()
-        entry.update(duration=duration, size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+        _cache_duration(entry, duration, path.stat())
     meta["tracks"][path.name] = entry
     save_meta(lib_dir, meta)
     return entry
@@ -163,6 +168,7 @@ def probe_audio(path: Path) -> tuple[bool, float | None]:
 
 
 def scan_library(lib_dir: Path, probe_missing: bool = True) -> tuple[list[Track], dict[str, Any]]:
+    """扫描音库。probe_missing 为真时探测缺失或过期的时长并写回缓存。"""
     meta = load_meta(lib_dir)
     tracks_meta: dict[str, Any] = meta.setdefault("tracks", {})
     if not lib_dir.exists():
@@ -195,9 +201,7 @@ def scan_library(lib_dir: Path, probe_missing: bool = True) -> tuple[list[Track]
             if probed is not None:
                 duration = probed
                 entry = dict(entry)
-                entry["duration"] = probed
-                entry["size"] = stat.st_size
-                entry["mtime_ns"] = stat.st_mtime_ns
+                _cache_duration(entry, probed, stat)
                 tracks_meta[path.name] = entry
                 dirty = True
 

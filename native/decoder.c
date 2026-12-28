@@ -76,7 +76,7 @@ static int open_m4a(Decoder *decoder)
     return start_codec(decoder, codec);
 }
 
-static int open_audio(Decoder *decoder)
+static int open_ffmpeg_audio(Decoder *decoder)
 {
     const AVCodec *codec = NULL;
     AVDictionary *options = NULL;
@@ -119,7 +119,7 @@ static int rewind_audio(Decoder *decoder)
     if (!strcmp(container, "ogg") || !strcmp(container, "aac") || decoder->codec->codec_id == AV_CODEC_ID_OPUS) {
         // Ogg、裸 AAC 和 WebM Opus 普通 seek 后可能缺少首包的预热或裁剪信息。
         close_audio(decoder);
-        return open_audio(decoder);
+        return open_ffmpeg_audio(decoder);
     }
     int64_t start = decoder->first_timestamp;
     if (start == AV_NOPTS_VALUE) {
@@ -131,7 +131,7 @@ static int rewind_audio(Decoder *decoder)
     int result = av_seek_frame(decoder->input, decoder->stream, start, AVSEEK_FLAG_BACKWARD);
     if (result < 0) {
         close_audio(decoder);
-        return open_audio(decoder);
+        return open_ffmpeg_audio(decoder);
     }
     avcodec_flush_buffers(decoder->codec);
     return 0;
@@ -249,7 +249,7 @@ int decoder_open(Decoder **out, const char *path)
         swr_free(&decoder->resampler);
         decoder->seen_packet = decoder->draining = decoder->decoded_in_loop = 0;
     }
-    int result = open_audio(decoder);
+    int result = open_ffmpeg_audio(decoder);
     if (result >= 0)
         result = next_samples(decoder);
     if (result < 0) {

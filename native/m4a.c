@@ -1,6 +1,15 @@
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L
 
+/*
+ * Stream unfragmented M4A files containing one local AAC-LC track. The timing
+ * table must describe 1024-sample AAC frames with an optional shorter last frame.
+ * A single full-track edit may trim encoder priming. Other layouts use FFmpeg.
+ *
+ * stco (or co64) gives each chunk's file offset. stsc tells us how many packets
+ * belong to each chunk. stsz gives the packet lengths, read one page at a time.
+ */
+
 #include "m4a.h"
 
 #include <libavutil/intreadwrite.h>
@@ -14,6 +23,15 @@
 #define TAG(name) AV_RB32(name)
 #define AAC_FRAME_SAMPLES 1024
 #define SIZE_PAGE_ENTRIES 1024
+
+enum {
+    ES_DESCRIPTOR = 0x03,
+    DECODER_CONFIG_DESCRIPTOR = 0x04,
+    DECODER_SPECIFIC_INFO = 0x05,
+    MPEG4_AUDIO_TYPE = 0x40,
+    AUDIO_STREAM_FLAGS = 0x15,
+    AAC_LC_OBJECT_TYPE = 2,
+};
 
 typedef struct {
     uint64_t start, end;
@@ -126,6 +144,7 @@ static int read_config(M4aReader *reader, Box stsd, uint8_t *config, uint32_t *s
 {
     uint8_t header[28], esds_data[128];
     Box entry, esds;
+    // The description must be a single version-0 audio entry using data reference 1.
     if (!read_box_data(reader, stsd, header, 8) || AV_RB32(header + 4) != 1 ||
         !read_box(reader, stsd, stsd.start + 8, &entry) || entry.type != TAG("mp4a") ||
         !read_box_data(reader, entry, header, sizeof(header)) ||
@@ -141,21 +160,24 @@ static int read_config(M4aReader *reader, Box stsd, uint8_t *config, uint32_t *s
 
     const uint8_t *cursor = esds_data + 4;
     size_t length;
-    const uint8_t *es = descriptor(&cursor, esds_data + size, 3, &length);
+    const uint8_t *es = descriptor(&cursor, esds_data + size, ES_DESCRIPTOR, &length);
     if (!es || length < 3 || (es[2] & 0xe0))
         return 0;
     cursor = es + 3;
-    const uint8_t *decoder = descriptor(&cursor, es + length, 4, &length);
-    if (!decoder || length < 13 || decoder[0] != 0x40 || decoder[1] != 0x15)
+    const uint8_t *decoder = descriptor(&cursor, es + length, DECODER_CONFIG_DESCRIPTOR, &length);
+    if (!decoder || length < 13 || decoder[0] != MPEG4_AUDIO_TYPE || decoder[1] != AUDIO_STREAM_FLAGS)
         return 0;
     cursor = decoder + 13;
-    const uint8_t *audio = descriptor(&cursor, decoder + length, 5, &length);
-    // Ordinary AAC-LC with 1024-sample frames and a mono or stereo configuration.
-    if (!audio || length < 2 || audio[0] >> 3 != 2 ||
-        ((audio[0] & 7) << 1 | audio[1] >> 7) == 15 || (audio[1] & 4))
+    const uint8_t *audio = descriptor(&cursor, decoder + length, DECODER_SPECIFIC_INFO, &length);
+    if (!audio || length < 2)
         return 0;
+    unsigned object_type = audio[0] >> 3;
+    unsigned frequency_index = ((audio[0] & 7) << 1) | (audio[1] >> 7);
     unsigned channels = (audio[1] >> 3) & 15;
-    if (channels != 1 && channels != 2)
+    unsigned short_frames = audio[1] & 4;
+    // Index 15 stores an explicit frequency and shifts the following fields.
+    if (object_type != AAC_LC_OBJECT_TYPE || frequency_index == 15 || short_frames ||
+        (channels != 1 && channels != 2))
         return 0;
     memcpy(config, audio, length);
     return (int)length;
@@ -259,25 +281,37 @@ static int read_edit(M4aReader *reader, Box moov, Box track, uint32_t media_scal
     return 1;
 }
 
-static int find_track(M4aReader *reader, Box file, Box *moov, Box *track, Box *mdia, Box *stbl)
+static int uses_local_media_data(M4aReader *reader, Box minf)
 {
-    Box box, minf, dinf, dref;
-    uint8_t header[12];
-    return read_box(reader, file, 0, &box) && box.type == TAG("ftyp") &&
-        find_box(reader, file, TAG("moov"), moov) == 1 &&
-        find_box(reader, file, TAG("mdat"), &reader->media_data) == 1 &&
-        find_box(reader, *moov, TAG("mvex"), &box) == 0 &&
-        find_box(reader, *moov, TAG("trak"), track) == 1 &&
-        find_box(reader, *track, TAG("mdia"), mdia) == 1 &&
-        find_box(reader, *mdia, TAG("hdlr"), &box) == 1 &&
-        read_box_data(reader, box, header, 12) && AV_RB32(header + 8) == TAG("soun") &&
-        find_box(reader, *mdia, TAG("minf"), &minf) == 1 &&
-        find_box(reader, minf, TAG("stbl"), stbl) == 1 &&
-        find_box(reader, minf, TAG("dinf"), &dinf) == 1 &&
+    Box dinf, dref, reference;
+    uint8_t header[8];
+    // A single URL reference with flag 1 points to media data in this file.
+    return find_box(reader, minf, TAG("dinf"), &dinf) == 1 &&
         find_box(reader, dinf, TAG("dref"), &dref) == 1 &&
         read_box_data(reader, dref, header, 8) && AV_RB32(header + 4) == 1 &&
-        read_box(reader, dref, dref.start + 8, &box) && box.type == TAG("url ") &&
-        read_box_data(reader, box, header, 4) && AV_RB32(header) == 1;
+        read_box(reader, dref, dref.start + 8, &reference) && reference.type == TAG("url ") &&
+        read_box_data(reader, reference, header, 4) && AV_RB32(header) == 1;
+}
+
+static int find_track(M4aReader *reader, Box file, Box *moov, Box *track, Box *mdia, Box *stbl)
+{
+    Box box;
+    if (!read_box(reader, file, 0, &box) || box.type != TAG("ftyp") ||
+        find_box(reader, file, TAG("moov"), moov) != 1 ||
+        find_box(reader, file, TAG("mdat"), &reader->media_data) != 1 ||
+        find_box(reader, *moov, TAG("mvex"), &box) != 0)
+        return 0;
+
+    uint8_t handler[12];
+    if (find_box(reader, *moov, TAG("trak"), track) != 1 ||
+        find_box(reader, *track, TAG("mdia"), mdia) != 1 ||
+        find_box(reader, *mdia, TAG("hdlr"), &box) != 1 ||
+        !read_box_data(reader, box, handler, sizeof(handler)) || AV_RB32(handler + 8) != TAG("soun"))
+        return 0;
+
+    Box minf;
+    return find_box(reader, *mdia, TAG("minf"), &minf) == 1 &&
+        find_box(reader, minf, TAG("stbl"), stbl) == 1 && uses_local_media_data(reader, minf);
 }
 
 M4aReader *m4a_open(const char *path, AVCodecContext *codec)
@@ -338,6 +372,7 @@ static int begin_chunk(M4aReader *reader)
     if (reader->chunk == reader->chunks.count)
         return 0;
     uint64_t offset = reader->chunks.offset + (uint64_t)reader->chunk * reader->chunk_width;
+    // stco/co64 offsets use an array index. The stsc table numbers chunks from one.
     reader->chunk++;
     uint8_t data[12];
     if (reader->chunk == reader->next_run_chunk) {

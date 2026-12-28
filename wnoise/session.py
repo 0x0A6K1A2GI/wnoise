@@ -2,25 +2,65 @@
 
 from __future__ import annotations
 
-import shutil
 import signal
 import sys
 import time
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 
 from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
 from .native_player import NativeLayer, selected_native_player
-from .player import PlaybackError, PlaybackLayer
-from .terminal import TerminalInput, display_width, format_duration, truncate_display, vol_bar
+from .player import FallbackLayer, LayerControls, PlaybackError
+from .terminal import TerminalInput, format_duration, print_playback_status
 
 FADE_SECONDS = 15.0
+TIMER_EXTENSION_SECONDS = 15 * 60.0
+
+
+@dataclass(frozen=True)
+class LayerConfig:
+    track: Track
+    volume: int
+
+
+@contextmanager
+def open_playback(
+    configs: Sequence[LayerConfig],
+    gains: Sequence[float],
+) -> Iterator[tuple[Sequence[LayerControls], str, Callable[[], bool]]]:
+    """启动播放后端并在会话结束时清理播放器进程。"""
+    native = selected_native_player()
+    if native is not None:
+        native_layers = [
+            NativeLayer(config.track, config.volume, index, native)
+            for index, config in enumerate(configs)
+        ]
+        # C 后端启动失败时，退出这个清理范围后再启动备用播放器。
+        with ExitStack() as cleanup:
+            cleanup.callback(native.stop)
+            try:
+                native.start(native_layers, gains)
+            except (PlaybackError, OSError) as error:
+                print(f"切换备用播放器（{error}）", file=sys.stderr)
+            else:
+                yield native_layers, "C 混音播放器", native.is_alive
+                return
+
+    fallback_layers = [FallbackLayer(config.track, config.volume) for config in configs]
+    with ExitStack() as cleanup:
+        for layer, gain in zip(fallback_layers, gains):
+            cleanup.callback(layer.stop)
+            layer.start(gain_db=gain)
+        backend = "mpv 无缝循环" if fallback_layers[0].use_mpv else "ffplay 基础循环"
+        yield fallback_layers, backend, lambda: any(layer.is_alive() for layer in fallback_layers)
 
 
 def run_session(
-    playback_layers: list[PlaybackLayer],
+    configs: Sequence[LayerConfig],
     tracks: list[Track],
     lib_dir: Path,
     timer_seconds: float | None,
@@ -30,7 +70,6 @@ def run_session(
 ) -> int:
     stop_flag = False
     normalizer = LoudnessNormalizer(lib_dir) if normalize else None
-    layers: list[PlaybackLayer] | list[NativeLayer] = playback_layers
 
     def track_gain(track: Track) -> float:
         if normalizer is None:
@@ -42,7 +81,7 @@ def run_session(
         return gain
 
     # 所有混音层先完成分析，再开始播放和计时。
-    gains = [track_gain(layer.track) for layer in playback_layers] if normalizer else [0.0] * len(playback_layers)
+    gains = [track_gain(config.track) for config in configs]
 
     def request_stop(_signum: int, _frame: FrameType | None) -> None:
         nonlocal stop_flag
@@ -50,45 +89,13 @@ def run_session(
 
     selected = 0
     is_tty = sys.stdout.isatty()
-    elapsed_active = 0.0
+    elapsed_playback = 0.0
     fade_window = 0.0
     if timer_seconds is not None and timer_seconds >= 5.0:
         fade_window = min(FADE_SECONDS, timer_seconds * 0.25)
 
-    last_line_len = 0
-
-    def render_status(remaining: float | None) -> None:
-        nonlocal last_line_len
-        if not is_tty:
-            return
-        cols = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
-        all_paused = all(l.paused for l in layers)
-        state = "⏸" if all_paused else "∞"
-        timer_part = f"  定时 {format_duration(remaining)}" if remaining is not None else ""
-        elapsed_part = format_duration(elapsed_active)
-        if mix_mode:
-            segs = []
-            for idx, l in enumerate(layers):
-                mark = ">" if idx == selected else " "
-                v_txt = "M" if l.muted else f"{l.base_volume}%"
-                short_name = truncate_display(l.track.name, 14)
-                segs.append(f"{mark}{idx+1}:{short_name}({v_txt})")
-            line = f"{state} " + " | ".join(segs) + f"  {elapsed_part}{timer_part}"
-        else:
-            l = layers[0]
-            v_txt = "静音" if l.muted else f"{l.base_volume}% {vol_bar(l.base_volume)}"
-            name_room = max(12, cols - 34 - len(timer_part))
-            title = truncate_display(l.track.name, name_room)
-            line = f"{state} {title}  [{v_txt}]  {elapsed_part}{timer_part}"
-        line = truncate_display(line, cols)
-        cur_w = display_width(line)
-        pad = " " * max(0, last_line_len - cur_w)
-        sys.stdout.write("\r" + line + pad)
-        sys.stdout.flush()
-        last_line_len = cur_w
-
-    def switch_track(track: Track) -> None:
-        layers[0].switch_track(track, gain_db=track_gain(track))
+    def switch_track(layer: LayerControls, track: Track) -> None:
+        layer.switch_track(track, gain_db=track_gain(track))
         remember_track(lib_dir, track.filename)
 
     exit_reason = "已停止"
@@ -96,32 +103,13 @@ def run_session(
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_handler = signal.signal(signum, request_stop)
             cleanup.callback(signal.signal, signum, previous_handler)
-        native = selected_native_player()
-        if native is not None:
-            native_layers = [NativeLayer(layer, index, native) for index, layer in enumerate(playback_layers)]
-            # C 后端启动失败时，先回收进程和控制连接，再打开备用播放器。
-            with ExitStack() as attempt:
-                attempt.callback(native.stop)
-                try:
-                    native.start(native_layers, gains)
-                except (PlaybackError, OSError) as error:
-                    print(f"切换备用播放器（{error}）", file=sys.stderr)
-                    native = None
-                else:
-                    cleanup.callback(attempt.pop_all().close)
-                    layers = native_layers
-
-        if native is None:
-            for layer, gain in zip(playback_layers, gains):
-                cleanup.callback(layer.stop)
-                layer.start(gain_db=gain)
-            backend = "mpv 无缝循环" if playback_layers[0].use_mpv else "ffplay 基础循环"
-        else:
-            backend = "C 混音播放器"
+        layers, backend, is_alive = cleanup.enter_context(open_playback(configs, gains))
         if not mix_mode:
             remember_track(lib_dir, layers[0].track.filename)
 
-        start_time = last_tick = time.monotonic()
+        last_tick = time.monotonic()
+        # 暂停只影响播放时长，定时仍按单调时钟倒计时。
+        timer_deadline = last_tick + timer_seconds if timer_seconds is not None else None
         if mix_mode:
             print(f"混音循环已启动（{backend}）｜按键：1-9 选层  +/- 或 ↑↓ 调音量  m 静音  空格 暂停  t +15m定时  q 退出")
             for i, layer in enumerate(layers, start=1):
@@ -130,38 +118,42 @@ def run_session(
             print(f"循环播放已启动（{backend}）｜按键：空格 暂停  +/- 或 ↑↓ 调音量  m 静音  n/b 切歌  1-9 跳转  t +15m定时  q 退出")
 
         if not is_tty:
-            names = " + ".join(f"{l.track.name}({l.base_volume}%)" for l in layers)
+            names = " + ".join(f"{layer.track.name}({layer.base_volume}%)" for layer in layers)
             timer_note = f"，定时 {format_duration(timer_seconds)}" if timer_seconds else ""
             print(f"正在循环：{names}{timer_note}", flush=True)
 
+        status_width = 0
         with TerminalInput() as term:
             while not stop_flag:
                 now = time.monotonic()
-                dt = now - last_tick
+                if not all(layer.paused for layer in layers):
+                    elapsed_playback += now - last_tick
                 last_tick = now
-                if not all(l.paused for l in layers):
-                    elapsed_active += dt
 
                 remaining: float | None = None
-                if timer_seconds is not None:
-                    remaining = max(0.0, timer_seconds - (now - start_time))
+                if timer_deadline is not None:
+                    remaining = max(0.0, timer_deadline - now)
                     if remaining <= 0.0:
                         exit_reason = "定时已到，已优雅停播"
                         break
                     if fade_window > 0.0 and remaining <= fade_window:
                         scale = remaining / fade_window
-                        for l in layers:
-                            l.set_fade(scale)
+                        for layer in layers:
+                            layer.set_fade(scale)
                     else:
-                        for l in layers:
-                            if l.fade_scale != 1.0:
-                                l.set_fade(1.0)
+                        for layer in layers:
+                            if layer.fade_scale != 1.0:
+                                layer.set_fade(1.0)
 
-                if not any(l.is_alive() for l in layers):
+                if not is_alive():
                     exit_reason = "播放器已退出"
                     break
 
-                render_status(remaining)
+                if is_tty:
+                    status_width = print_playback_status(
+                        layers, mix_mode=mix_mode, selected=selected, elapsed=elapsed_playback,
+                        remaining=remaining, previous_width=status_width,
+                    )
                 key = term.read_key(0.25)
                 if not key:
                     continue
@@ -171,10 +163,10 @@ def run_session(
                     break
                 if key in (" ", "p", "P"):
                     if mix_mode:
-                        target_pause = not all(l.paused for l in layers)
-                        for l in layers:
-                            if l.paused != target_pause:
-                                l.toggle_pause()
+                        target_pause = not all(layer.paused for layer in layers)
+                        for layer in layers:
+                            if layer.paused != target_pause:
+                                layer.toggle_pause()
                     else:
                         layers[0].toggle_pause()
                 elif key in ("+", "=", "UP"):
@@ -184,24 +176,22 @@ def run_session(
                 elif key in ("m", "M"):
                     layers[selected].toggle_mute()
                 elif key in ("t", "T"):
-                    if timer_seconds is None:
-                        start_time = time.monotonic()
-                        timer_seconds = 15 * 60.0
-                    else:
-                        timer_seconds += 15 * 60.0
-                    fade_window = min(FADE_SECONDS, timer_seconds * 0.25)
+                    if timer_deadline is None:
+                        timer_deadline = time.monotonic()
+                    timer_deadline += TIMER_EXTENSION_SECONDS
+                    fade_window = FADE_SECONDS
                 elif key.isdigit() and key != "0":
                     num = int(key)
                     if mix_mode:
                         if 1 <= num <= len(layers):
                             selected = num - 1
                     elif 1 <= num <= len(tracks):
-                        switch_track(tracks[num - 1])
+                        switch_track(layers[0], tracks[num - 1])
                 elif not mix_mode and key in ("n", "N", "RIGHT", "b", "B", "LEFT"):
                     offset = 1 if key in ("n", "N", "RIGHT") else -1
                     current = layers[0].track.index - 1
-                    switch_track(tracks[(current + offset) % len(tracks)])
+                    switch_track(layers[0], tracks[(current + offset) % len(tracks)])
     if is_tty:
         sys.stdout.write("\n")
-    print(f"{exit_reason}（本次播放 {format_duration(elapsed_active)}）", flush=True)
+    print(f"{exit_reason}（本次播放 {format_duration(elapsed_playback)}）", flush=True)
     return 0

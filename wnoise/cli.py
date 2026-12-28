@@ -18,8 +18,8 @@ from .library import (
     resolve_track,
     scan_library,
 )
-from .player import PlaybackError, PlaybackLayer
-from .session import run_session
+from .player import PlaybackError
+from .session import LayerConfig, run_session
 from .settings import DEFAULT_VOL, MAX_VOL, MIN_VOL, clamp_vol, default_library_dir
 from .terminal import format_duration, print_library
 
@@ -67,12 +67,12 @@ def parse_mix_spec(spec: str) -> tuple[str, int | None]:
     return spec, None
 
 
-def layers_for_targets(tracks: list[Track], targets: list[str]) -> list[PlaybackLayer]:
+def layer_configs_for_targets(tracks: list[Track], targets: list[str]) -> list[LayerConfig]:
     layers = []
     for target in targets:
         name, volume = parse_mix_spec(target)
         track = resolve_track(tracks, name)
-        layers.append(PlaybackLayer(track, volume if volume is not None else track.volume))
+        layers.append(LayerConfig(track, volume if volume is not None else track.volume))
     return layers
 
 
@@ -167,14 +167,14 @@ def cmd_play(args: argparse.Namespace) -> int:
     volume = args.volume if args.volume is not None else track.volume
     timer = parse_timer(args.timer)
     return run_session(
-        [PlaybackLayer(track, volume)], tracks, args.dir, timer,
+        [LayerConfig(track, volume)], tracks, args.dir, timer,
         mix_mode=False, normalize=not args.no_normalize,
     )
 
 
 def cmd_mix(args: argparse.Namespace) -> int:
     tracks, _ = scan_library(args.dir)
-    layers = layers_for_targets(tracks, args.targets)
+    layers = layer_configs_for_targets(tracks, args.targets)
     timer = parse_timer(args.timer)
     return run_session(layers, tracks, args.dir, timer, mix_mode=True, normalize=not args.no_normalize)
 
@@ -193,7 +193,7 @@ def cmd_interactive(lib_dir: Path, *, normalize: bool) -> int:
         return 0
     if raw.lower() in ("q", "quit", "exit"):
         return 0
-    layers = layers_for_targets(tracks, raw.split()) if raw else [PlaybackLayer(default, default.volume)]
+    layers = layer_configs_for_targets(tracks, raw.split()) if raw else [LayerConfig(default, default.volume)]
     return run_session(layers, tracks, lib_dir, None, mix_mode=len(layers) > 1, normalize=normalize)
 
 

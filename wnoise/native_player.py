@@ -7,10 +7,11 @@ import shutil
 import socket
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from .library import Track
-from .player import PlaybackError, PlaybackLayer, VolumeControl
+from .player import LayerControls, PlaybackError
 from .settings import audio_process_env
 
 
@@ -21,7 +22,7 @@ class NativePlayer:
         self.process: subprocess.Popen[bytes] | None = None
         self.control: socket.socket | None = None
 
-    def start(self, layers: list[NativeLayer], gains: list[float]) -> None:
+    def start(self, layers: Sequence[NativeLayer], gains: Sequence[float]) -> None:
         self.control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with child:
             fd = child.fileno()
@@ -81,9 +82,9 @@ class NativePlayer:
                 self.process = None
 
 
-class NativeLayer(VolumeControl):
-    def __init__(self, layer: PlaybackLayer, index: int, player: NativePlayer):
-        super().__init__(layer.track, layer.base_volume)
+class NativeLayer(LayerControls):
+    def __init__(self, track: Track, volume: int, index: int, player: NativePlayer):
+        super().__init__(track, volume)
         self.index = index
         self.native_player = player
         self.gain_db = 0.0
@@ -92,9 +93,6 @@ class NativeLayer(VolumeControl):
         # 延续 mpv 的立方音量曲线，响度补偿作为独立增益相乘。
         gain = (self.effective_volume() / 100) ** 3 * 10 ** (self.gain_db / 20)
         return f"{gain:.9g}"
-
-    def is_alive(self) -> bool:
-        return self.native_player.is_alive()
 
     def sync_volume(self) -> None:
         self.native_player.send(f"v {self.index} {self.gain_argument()}".encode())

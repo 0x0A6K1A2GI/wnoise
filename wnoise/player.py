@@ -21,7 +21,7 @@ class PlaybackError(Exception):
     """播放器无法启动或建立控制连接。"""
 
 
-class VolumeControl(ABC):
+class LayerControls(ABC):
     def __init__(self, track: Track, volume: int):
         self.track = track
         self.base_volume = clamp_vol(volume)
@@ -38,6 +38,14 @@ class VolumeControl(ABC):
     def sync_volume(self) -> None:
         """将音量状态同步给播放器。"""
 
+    @abstractmethod
+    def toggle_pause(self) -> None:
+        """暂停或继续当前播放层。"""
+
+    @abstractmethod
+    def switch_track(self, track: Track, *, gain_db: float = 0.0) -> None:
+        """在当前播放层加载另一条音轨。"""
+
     def nudge_volume(self, delta: int) -> None:
         self.base_volume = clamp_vol(self.base_volume + delta)
         self.sync_volume()
@@ -51,8 +59,8 @@ class VolumeControl(ABC):
         self.sync_volume()
 
 
-class PlaybackLayer(VolumeControl):
-    """单个无限循环的音频层（优先 mpv + JSON IPC，缺失时降级 ffplay）。"""
+class FallbackLayer(LayerControls):
+    """通过 mpv 或 ffplay 子进程播放单个音频层。"""
 
     def __init__(self, track: Track, volume: int):
         super().__init__(track, volume)
