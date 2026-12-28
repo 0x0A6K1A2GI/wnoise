@@ -20,7 +20,7 @@ from .library import (
 )
 from .player import PlaybackError, PlaybackLayer
 from .session import run_session
-from .settings import DEFAULT_VOL, clamp_vol, default_library_dir
+from .settings import DEFAULT_VOL, MAX_VOL, MIN_VOL, clamp_vol, default_library_dir
 from .terminal import format_duration, print_library
 
 
@@ -201,6 +201,7 @@ def cmd_dir(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     default_dir = default_library_dir()
+    volume_range = f"{MIN_VOL}–{MAX_VOL}%%"  # argparse 会展开帮助字符串里的百分号。
     root_common = argparse.ArgumentParser(add_help=False)
     root_common.add_argument(
         "--dir",
@@ -226,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_play = sub.add_parser("play", parents=[sub_common], help="无限循环播放指定音轨（默认上次播放或第 1 条）")
     p_play.add_argument("target", nargs="?", help="编号、显示名、文件名关键词或标签")
-    p_play.add_argument("-v", "--volume", type=int, help="初始音量（0-130，默认读取音轨配置）")
+    p_play.add_argument("-v", "--volume", type=int, help=f"初始音量（{volume_range}，默认读取音轨配置）")
     p_play.add_argument("-t", "--timer", help="定时停止并淡出（如 30 / 30m / 1h30m / 45s / 01:00:00）")
     p_play.set_defaults(func=cmd_play)
 
@@ -238,7 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_add = sub.add_parser("add", parents=[sub_common], help="往音库添加本地音频文件")
     p_add.add_argument("file", help="要添加的音频文件路径")
     p_add.add_argument("-n", "--name", help="自定义显示名称")
-    p_add.add_argument("-v", "--volume", type=int, help="默认播放音量（0-130）")
+    p_add.add_argument("-v", "--volume", type=int, help=f"默认播放音量（{volume_range}）")
     p_add.add_argument("--tag", action="append", help="添加标签（可重复传入或用逗号分隔）")
     p_add.add_argument("--filename", help="保存到音库时的自定义文件名")
     p_add.add_argument("--force", action="store_true", help="覆盖音库里已有的同名文件")
@@ -250,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_meta = sub.add_parser("meta", parents=[sub_common], help="修改音轨显示名、默认音量或标签")
     p_meta.add_argument("target", help="编号或关键词")
     p_meta.add_argument("-n", "--name", help="新显示名（传空字符串可恢复为文件名）")
-    p_meta.add_argument("-v", "--volume", type=int, help="默认播放音量（0-130）")
+    p_meta.add_argument("-v", "--volume", type=int, help=f"默认播放音量（{volume_range}）")
     p_meta.add_argument("--tag", action="append", help="追加标签")
     p_meta.add_argument("--clear-tags", action="store_true", help="清空原有标签")
     p_meta.set_defaults(func=cmd_meta)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .library import Track
+from .settings import MAX_VOL, clamp_vol
 
 try:
     import termios
@@ -75,7 +76,7 @@ def format_size(size_bytes: int) -> str:
 
 
 def vol_bar(vol: int, width: int = 8) -> str:
-    ratio = min(1.0, max(0.0, vol / 100.0))
+    ratio = clamp_vol(vol) / MAX_VOL
     filled = int(round(ratio * width))
     return "█" * filled + "░" * (width - filled)
 

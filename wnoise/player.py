@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .library import Track
-from .settings import clamp_vol
+from .settings import MAX_VOL, clamp_vol
 
 
 class PlaybackError(Exception):
@@ -50,7 +50,7 @@ class PlaybackLayer:
                 "--really-quiet",
                 "--loop-file=inf",
                 "--gapless-audio=yes",
-                "--volume-max=130",
+                f"--volume-max={MAX_VOL}",
                 f"--volume={self.effective_volume()}",
                 f"--input-ipc-server={self.sock_path}",
             ]
@@ -76,6 +76,7 @@ class PlaybackLayer:
             ffplay = shutil.which("ffplay")
             if not ffplay:
                 raise PlaybackError("未找到 mpv 或 ffplay，请先安装其中一个。")
+            volume = self.effective_volume()
             cmd = [
                 ffplay,
                 "-nodisp",
@@ -85,9 +86,12 @@ class PlaybackLayer:
                 "-loglevel",
                 "quiet",
                 "-volume",
-                str(min(100, self.effective_volume())),
-                str(self.track.path),
+                str(min(100, volume)),
             ]
+            # ffplay 的启动音量最高为 100，超出的增益交给音频滤镜。
+            if volume > 100:
+                cmd.extend(["-af", f"volume={volume / 100:g}"])
+            cmd.append(str(self.track.path))
             self.proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,

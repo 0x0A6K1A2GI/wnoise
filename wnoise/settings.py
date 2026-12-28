@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 MIN_VOL = 0
-MAX_VOL = 130
+MAX_VOL = 150
 DEFAULT_VOL = 80
 
 
