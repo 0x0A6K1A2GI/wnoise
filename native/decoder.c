@@ -1,13 +1,16 @@
 #include "decoder.h"
+#include "m4a.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/mem.h>
 #include <libswresample/swresample.h>
 #include <string.h>
+#include <strings.h>
 
 struct Decoder {
     char *path;
+    M4aReader *m4a;
     AVFormatContext *input;
     AVCodecContext *codec;
     AVFrame *frame;
@@ -29,6 +32,8 @@ struct Decoder {
 
 static void close_audio(Decoder *decoder)
 {
+    m4a_close(decoder->m4a);
+    decoder->m4a = NULL;
     av_frame_free(&decoder->frame);
     av_packet_free(&decoder->packet);
     avcodec_free_context(&decoder->codec);
@@ -45,6 +50,30 @@ void decoder_close(Decoder *decoder)
     av_free(decoder->samples);
     av_free(decoder->path);
     av_free(decoder);
+}
+
+static int start_codec(Decoder *decoder, const AVCodec *codec)
+{
+    decoder->frame = av_frame_alloc();
+    decoder->packet = av_packet_alloc();
+    if (!decoder->frame || !decoder->packet)
+        return AVERROR(ENOMEM);
+    decoder->codec->thread_count = 1;
+    return avcodec_open2(decoder->codec, codec, NULL);
+}
+
+static int open_m4a(Decoder *decoder)
+{
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
+    if (!codec)
+        return AVERROR_DECODER_NOT_FOUND;
+    decoder->codec = avcodec_alloc_context3(codec);
+    if (!decoder->codec)
+        return AVERROR(ENOMEM);
+    decoder->m4a = m4a_open(decoder->path, decoder->codec);
+    if (!decoder->m4a)
+        return AVERROR_INVALIDDATA;
+    return start_codec(decoder, codec);
 }
 
 static int open_audio(Decoder *decoder)
@@ -64,9 +93,7 @@ static int open_audio(Decoder *decoder)
         return result;
     decoder->stream = result;
     decoder->codec = avcodec_alloc_context3(codec);
-    decoder->frame = av_frame_alloc();
-    decoder->packet = av_packet_alloc();
-    if (!decoder->codec || !decoder->frame || !decoder->packet)
+    if (!decoder->codec)
         return AVERROR(ENOMEM);
 
     AVStream *stream = decoder->input->streams[decoder->stream];
@@ -74,8 +101,7 @@ static int open_audio(Decoder *decoder)
     if (result < 0)
         return result;
     decoder->codec->pkt_timebase = stream->time_base;
-    decoder->codec->thread_count = 1;
-    return avcodec_open2(decoder->codec, codec, NULL);
+    return start_codec(decoder, codec);
 }
 
 static int rewind_audio(Decoder *decoder)
@@ -84,6 +110,11 @@ static int rewind_audio(Decoder *decoder)
         return AVERROR_INVALIDDATA;
     decoder->draining = 0;
     decoder->decoded_in_loop = 0;
+    if (decoder->m4a) {
+        m4a_rewind(decoder->m4a);
+        avcodec_flush_buffers(decoder->codec);
+        return 0;
+    }
     const char *container = decoder->input->iformat->name;
     if (!strcmp(container, "ogg") || !strcmp(container, "aac") || decoder->codec->codec_id == AV_CODEC_ID_OPUS) {
         // Ogg、裸 AAC 和 WebM Opus 普通 seek 后可能缺少首包的预热或裁剪信息。
@@ -110,8 +141,11 @@ static int feed_decoder(Decoder *decoder)
 {
     AVPacket *packet = decoder->packet;
     int result;
-    while ((result = av_read_frame(decoder->input, packet)) >= 0) {
-        if (packet->stream_index == decoder->stream) {
+    for (;;) {
+        result = decoder->m4a ? m4a_read(decoder->m4a, packet) : av_read_frame(decoder->input, packet);
+        if (result < 0)
+            break;
+        if (decoder->m4a || packet->stream_index == decoder->stream) {
             if (!decoder->seen_packet) {
                 decoder->first_timestamp = packet->dts == AV_NOPTS_VALUE ? packet->pts : packet->dts;
                 decoder->seen_packet = 1;
@@ -204,6 +238,17 @@ int decoder_open(Decoder **out, const char *path)
         return AVERROR(ENOMEM);
     }
     decoder->first_timestamp = AV_NOPTS_VALUE;
+    const char *extension = strrchr(path, '.');
+    if (extension && !strcasecmp(extension, ".m4a")) {
+        // The common AAC layout can play straight from the on-disk sample tables.
+        if (open_m4a(decoder) >= 0 && next_samples(decoder) >= 0) {
+            *out = decoder;
+            return 0;
+        }
+        close_audio(decoder);
+        swr_free(&decoder->resampler);
+        decoder->seen_packet = decoder->draining = decoder->decoded_in_loop = 0;
+    }
     int result = open_audio(decoder);
     if (result >= 0)
         result = next_samples(decoder);

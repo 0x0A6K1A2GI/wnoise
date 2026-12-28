@@ -83,6 +83,8 @@ WHITENOISE_PLAYER=c ./whitenoise.py mix 1:60 2:45
 
 Python 处理音库、响度测量、按键和定时。`build/wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。`WHITENOISE_AO=null` 可用于无声验证。使用 pipx 安装的命令时，可将编译产物放到 `PATH` 下的目录。普通 `wnoise` 命令仍使用默认播放器。
 
+对于常见的单音轨 AAC-LC `.m4a`，C 后端直接分页读取文件内的采样表，长录音无需在内存中保存每个 AAC 包的索引。其他格式和含复杂编辑的 M4A 交由 FFmpeg 解复用。
+
 ## 许可证
 
 [MIT](LICENSE)
