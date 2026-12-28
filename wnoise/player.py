@@ -1,0 +1,166 @@
+"""单条音轨的播放器进程与 mpv IPC。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from .library import Track
+from .settings import clamp_vol
+
+
+class PlaybackError(Exception):
+    """播放器无法启动或建立控制连接。"""
+
+
+class PlaybackLayer:
+    """单个无限循环的音频层（优先 mpv + JSON IPC，缺失时降级 ffplay）。"""
+
+    def __init__(self, track: Track, volume: int):
+        self.track = track
+        self.base_volume = clamp_vol(volume)
+        self.fade_scale = 1.0
+        self.paused = False
+        self.muted = False
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.sock_path: Path | None = None
+        self.use_mpv = shutil.which("mpv") is not None
+        self._tmp_dir: tempfile.TemporaryDirectory | None = None
+
+    def effective_volume(self) -> int:
+        if self.muted:
+            return 0
+        return clamp_vol(self.base_volume * self.fade_scale)
+
+    def start(self) -> None:
+        if self.use_mpv:
+            self._tmp_dir = tempfile.TemporaryDirectory(prefix="wnoise-")
+            self.sock_path = Path(self._tmp_dir.name) / "mpv.sock"
+            cmd = [
+                "mpv",
+                "--no-video",
+                "--no-terminal",
+                "--really-quiet",
+                "--loop-file=inf",
+                "--gapless-audio=yes",
+                "--volume-max=130",
+                f"--volume={self.effective_volume()}",
+                f"--input-ipc-server={self.sock_path}",
+            ]
+            ao = os.environ.get("WHITENOISE_AO")
+            if ao:
+                cmd.append(f"--ao={ao}")
+            cmd.append(str(self.track.path))
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if self.proc.poll() is not None:
+                    raise PlaybackError(f"mpv 启动失败（退出码 {self.proc.returncode}）")
+                if self.sock_path.exists():
+                    return
+                time.sleep(0.05)
+            raise PlaybackError("mpv 启动超时，未建立控制连接。")
+        else:
+            ffplay = shutil.which("ffplay")
+            if not ffplay:
+                raise PlaybackError("未找到 mpv 或 ffplay，请先安装其中一个。")
+            cmd = [
+                ffplay,
+                "-nodisp",
+                "-autoexit",
+                "-loop",
+                "0",
+                "-loglevel",
+                "quiet",
+                "-volume",
+                str(min(100, self.effective_volume())),
+                str(self.track.path),
+            ]
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+    def is_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def _ipc_send(self, command: list[Any]) -> bool:
+        if not self.use_mpv or not self.sock_path or not self.sock_path.exists():
+            return False
+        payload = (json.dumps({"command": command}) + "\n").encode("utf-8")
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.3)
+                sock.connect(str(self.sock_path))
+                sock.sendall(payload)
+            return True
+        except OSError:
+            return False
+
+    def sync_volume(self) -> None:
+        self._ipc_send(["set_property", "volume", self.effective_volume()])
+
+    def nudge_volume(self, delta: int) -> None:
+        self.base_volume = clamp_vol(self.base_volume + delta)
+        self.sync_volume()
+
+    def toggle_mute(self) -> None:
+        self.muted = not self.muted
+        self.sync_volume()
+
+    def toggle_pause(self) -> None:
+        if not self.use_mpv:
+            return
+        self.paused = not self.paused
+        self._ipc_send(["set_property", "pause", self.paused])
+
+    def set_fade(self, scale: float) -> None:
+        self.fade_scale = max(0.0, min(1.0, scale))
+        self.sync_volume()
+
+    def switch_track(self, track: Track) -> None:
+        self.track = track
+        self.base_volume = track.volume
+        self.paused = False
+        if self.use_mpv and self._ipc_send(["loadfile", str(track.path), "replace"]):
+            self._ipc_send(["set_property", "loop-file", "inf"])
+            self._ipc_send(["set_property", "pause", False])
+            self.sync_volume()
+        else:
+            self.stop()
+            self.start()
+
+    def stop(self) -> None:
+        try:
+            if self.proc is not None and self.proc.poll() is None:
+                if self.use_mpv:
+                    self._ipc_send(["quit"])
+                try:
+                    self.proc.wait(timeout=0.8)
+                except subprocess.TimeoutExpired:
+                    self.proc.terminate()
+                    try:
+                        self.proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+                        self.proc.wait(timeout=1.0)
+        finally:
+            self.proc = None
+            if self._tmp_dir is not None:
+                self._tmp_dir.cleanup()
+                self._tmp_dir = None
+                self.sock_path = None

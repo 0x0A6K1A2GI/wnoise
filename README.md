@@ -4,14 +4,16 @@
 
 ## 安装
 
-需要 Python 3 和 `mpv` 或 `ffplay`。在仓库目录运行 `./whitenoise.py --help` 查看用法。
+需要 Python 3.10 或更新版本，以及 `mpv` 或 `ffplay`。有 `ffprobe` 时会读取音频时长。
 
-如果 `~/.local/bin` 已加入 `PATH`，可以在仓库目录创建 `wnoise` 命令。
+克隆仓库后，在仓库目录安装。
 
 ```sh
-mkdir -p ~/.local/bin
-ln -s "$PWD/whitenoise.py" ~/.local/bin/wnoise
+pipx install .
+wnoise --help
 ```
+
+在 Python 虚拟环境中也可以用 `python -m pip install .` 安装。在源码目录可直接运行 `python -m wnoise --help` 或 `./whitenoise.py --help`。
 
 ## 默认音库
 
@@ -40,6 +42,8 @@ wnoise dir                              # 显示音库目录路径
 
 ## 播放中按键
 
+以下实时播放控制以 `mpv` 为准。`ffplay` 提供基本循环、切歌和定时停止。
+
 - `空格` / `p`：暂停 / 继续
 - `+` / `-` 或 `↑` / `↓`：音量 ±5（混音模式下作用于当前选中层）
 - `m`：静音 / 取消静音
@@ -52,6 +56,10 @@ wnoise dir                              # 显示音库目录路径
 
 - `WHITENOISE_DIR`：自定义默认音库路径
 - `WHITENOISE_AO`：透传给 `mpv --ao=<value>`（例如测试时设 `null`）
+
+## 开发
+
+源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器启动失败时的资源清理。
 
 ## 许可证
 
