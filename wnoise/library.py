@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .settings import DEFAULT_VOL, clamp_vol
+from .settings import DEFAULT_VOL, audio_process_env, clamp_vol
 
 META_FILENAME = ".whitenoise.json"
 AUDIO_EXTS = {
@@ -149,6 +149,7 @@ def probe_audio(path: Path) -> tuple[bool, float | None]:
             capture_output=True,
             text=True,
             timeout=8,
+            env=audio_process_env(),
         )
         if res.returncode != 0:
             return False, None

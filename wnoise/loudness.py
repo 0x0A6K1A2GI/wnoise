@@ -7,10 +7,13 @@ import math
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .library import Track
+from .settings import audio_process_env
 
 TARGET_LUFS = -20.0
 PEAK_LIMIT_DB = -2.0
@@ -29,41 +32,74 @@ def gain_from_readings(loudness: float, true_peak: float) -> float:
     return round(min(TARGET_LUFS - loudness, PEAK_LIMIT_DB - true_peak, MAX_BOOST_DB), 2)
 
 
+def _sample_input(path: Path, length: int, start: float | None = None) -> list[str]:
+    args = ["-protocol_whitelist", "file"]
+    if start is not None:
+        args.extend(["-ss", f"{start:.3f}"])
+    return [*args, "-t", str(length), "-i", str(path)]
+
+
 def measure_gain(ffmpeg: str, track: Track) -> float | None:
     duration = track.duration or 0.0
     command = [ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]
-    # 长录音分开采样起始、中段和后段，并在同一次 EBU R128 分析中计算综合响度。
+    env = audio_process_env()
+    deadline = time.monotonic() + ANALYSIS_TIMEOUT
     sample_budget = 3 * SAMPLE_SECONDS
-    if duration > sample_budget:
-        span = duration - SAMPLE_SECONDS
-        for start in (0.0, span / 2, span * 0.9):
-            command.extend([
-                "-protocol_whitelist", "file", "-ss", f"{start:.3f}",
-                "-t", str(SAMPLE_SECONDS), "-i", str(track.path),
-            ])
-        command.extend([
-            "-filter_complex",
-            f"[0:a:0][1:a:0][2:a:0]concat=n=3:v=0:a=1,{LOUDNESS_FILTER}[measured]",
-            "-map", "[measured]",
-        ])
-    else:
-        command.extend([
-            "-protocol_whitelist", "file", "-t", str(sample_budget), "-i", str(track.path),
-            "-map", "0:a:0", "-af", LOUDNESS_FILTER,
-        ])
-    command.extend(["-f", "null", "-"])
 
-    try:
-        result = subprocess.run(
-            command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-            errors="replace", timeout=ANALYSIS_TIMEOUT, check=True,
-        )
+    def run(args: list[str]) -> str:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, ANALYSIS_TIMEOUT)
+        return subprocess.run(
+            [*command, *args], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            errors="replace", timeout=remaining, check=True, env=env,
+        ).stderr
+
+    def read_gain(args: list[str]) -> float | None:
+        stderr = run([*args, "-f", "null", "-"])
         # loudnorm 在标准错误的末尾输出 JSON，之后可能还有 FFmpeg 的日志。
-        _, delimiter, tail = result.stderr.rpartition("\n{")
+        _, delimiter, tail = stderr.rpartition("\n{")
         if not delimiter:
             return None
         stats, _ = json.JSONDecoder().raw_decode("{" + tail)
         return gain_from_readings(float(stats["input_i"]), float(stats["input_tp"]))
+
+    try:
+        if duration <= sample_budget:
+            return read_gain([
+                *_sample_input(track.path, sample_budget), "-map", "0:a:0", "-af", LOUDNESS_FILTER,
+            ])
+
+        span = duration - SAMPLE_SECONDS
+        starts = (0.0, span / 2, span * 0.9)
+        try:
+            with TemporaryDirectory(prefix="wnoise-analysis-") as directory:
+                root = Path(directory)
+                manifest = root / "samples.ffconcat"
+                segments = [f"{index}.nut" for index in range(len(starts))]
+                manifest.write_text("ffconcat version 1.0\n" + "".join(f"file {name}\n" for name in segments))
+                # 逐段解码释放大文件索引。浮点 PCM 保留采样率、声道和超过满幅的峰值。
+                for start, segment in zip(starts, segments):
+                    run([
+                        "-loglevel", "error", *_sample_input(track.path, SAMPLE_SECONDS, start),
+                        "-map", "0:a:0", "-c:a", "pcm_f32le", str(root / segment),
+                    ])
+                gain = read_gain([
+                    "-protocol_whitelist", "file", "-f", "concat", "-i", str(manifest),
+                    "-map", "0:a:0", "-af", LOUDNESS_FILTER,
+                ])
+                if gain is not None:
+                    return gain
+        except (OSError, subprocess.CalledProcessError):
+            pass
+
+        # 临时采样不可用时，直接在滤镜里拼接采样。
+        inputs = [arg for start in starts for arg in _sample_input(track.path, SAMPLE_SECONDS, start)]
+        return read_gain([
+            *inputs, "-filter_complex",
+            f"[0:a:0][1:a:0][2:a:0]concat=n=3:v=0:a=1,{LOUDNESS_FILTER}[measured]",
+            "-map", "[measured]",
+        ])
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return None
 

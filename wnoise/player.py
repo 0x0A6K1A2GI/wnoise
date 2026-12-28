@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .library import Track
-from .settings import MAX_VOL, clamp_vol
+from .settings import MAX_VOL, audio_process_env, clamp_vol
 
 
 class PlaybackError(Exception):
@@ -50,6 +50,8 @@ class PlaybackLayer:
                 "mpv",
                 "--no-video",
                 "--no-terminal",
+                "--osc=no",
+                "--load-stats-overlay=no",
                 "--really-quiet",
                 "--loop-file=inf",
                 "--gapless-audio=yes",
@@ -68,6 +70,7 @@ class PlaybackLayer:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=audio_process_env(),
             )
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
@@ -105,6 +108,7 @@ class PlaybackLayer:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=audio_process_env(),
             )
 
     def is_alive(self) -> bool:
