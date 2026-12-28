@@ -15,7 +15,7 @@ from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
 from .native_player import NativeLayer, selected_native_player
 from .player import FallbackLayer, LayerControls, PlaybackError
-from .terminal import TerminalInput, format_duration, print_playback_status
+from .terminal import STYLE, PlaybackView, TerminalInput, configure, format_duration
 
 FADE_SECONDS = 15.0
 TIMER_EXTENSION_SECONDS = 15 * 60.0
@@ -110,88 +110,90 @@ def run_session(
         last_tick = time.monotonic()
         # 暂停只影响播放时长，定时仍按单调时钟倒计时。
         timer_deadline = last_tick + timer_seconds if timer_seconds is not None else None
-        if mix_mode:
-            print(f"混音循环已启动（{backend}）｜按键：1-9 选层  +/- 或 ↑↓ 调音量  m 静音  空格 暂停  t +15m定时  q 退出")
-            for i, layer in enumerate(layers, start=1):
-                print(f"  层 {i}: {layer.track.name}  [音量 {layer.base_volume}%]")
-        else:
-            print(f"循环播放已启动（{backend}）｜按键：空格 暂停  +/- 或 ↑↓ 调音量  m 静音  n/b 切歌  1-9 跳转  t +15m定时  q 退出")
 
+        view = PlaybackView(layers, mix_mode=mix_mode, backend=backend) if is_tty else None
         if not is_tty:
             names = " + ".join(f"{layer.track.name}({layer.base_volume}%)" for layer in layers)
             timer_note = f"，定时 {format_duration(timer_seconds)}" if timer_seconds else ""
-            print(f"正在循环：{names}{timer_note}", flush=True)
+            kind = "混音" if mix_mode else "循环"
+            print(f"{kind}播放已启动（{backend}）：{names}{timer_note}", flush=True)
 
-        status_width = 0
-        with TerminalInput() as term:
-            while not stop_flag:
-                now = time.monotonic()
-                if not all(layer.paused for layer in layers):
-                    elapsed_playback += now - last_tick
-                last_tick = now
+        try:
+            with TerminalInput() as term:
+                while not stop_flag:
+                    now = time.monotonic()
+                    if not all(layer.paused for layer in layers):
+                        elapsed_playback += now - last_tick
+                    last_tick = now
 
-                remaining: float | None = None
-                if timer_deadline is not None:
-                    remaining = max(0.0, timer_deadline - now)
-                    if remaining <= 0.0:
-                        exit_reason = "定时已到，已优雅停播"
+                    remaining: float | None = None
+                    if timer_deadline is not None:
+                        remaining = max(0.0, timer_deadline - now)
+                        if remaining <= 0.0:
+                            exit_reason = "定时已到，已优雅停播"
+                            break
+                        if fade_window > 0.0 and remaining <= fade_window:
+                            scale = remaining / fade_window
+                            for layer in layers:
+                                layer.set_fade(scale)
+                        else:
+                            for layer in layers:
+                                if layer.fade_scale != 1.0:
+                                    layer.set_fade(1.0)
+
+                    if not is_alive():
+                        exit_reason = "播放器已退出"
                         break
-                    if fade_window > 0.0 and remaining <= fade_window:
-                        scale = remaining / fade_window
-                        for layer in layers:
-                            layer.set_fade(scale)
-                    else:
-                        for layer in layers:
-                            if layer.fade_scale != 1.0:
-                                layer.set_fade(1.0)
 
-                if not is_alive():
-                    exit_reason = "播放器已退出"
-                    break
+                    if view is not None:
+                        view.draw(elapsed=elapsed_playback, remaining=remaining, selected=selected)
+                    key = term.read_key(0.25)
+                    if not key:
+                        continue
 
-                if is_tty:
-                    status_width = print_playback_status(
-                        layers, mix_mode=mix_mode, selected=selected, elapsed=elapsed_playback,
-                        remaining=remaining, previous_width=status_width,
-                    )
-                key = term.read_key(0.25)
-                if not key:
-                    continue
-
-                if key in ("q", "Q"):
-                    exit_reason = "已退出播放"
-                    break
-                if key in (" ", "p", "P"):
-                    if mix_mode:
-                        target_pause = not all(layer.paused for layer in layers)
-                        for layer in layers:
-                            if layer.paused != target_pause:
-                                layer.toggle_pause()
-                    else:
-                        layers[0].toggle_pause()
-                elif key in ("+", "=", "UP"):
-                    layers[selected].nudge_volume(5)
-                elif key in ("-", "_", "DOWN"):
-                    layers[selected].nudge_volume(-5)
-                elif key in ("m", "M"):
-                    layers[selected].toggle_mute()
-                elif key in ("t", "T"):
-                    if timer_deadline is None:
-                        timer_deadline = time.monotonic()
-                    timer_deadline += TIMER_EXTENSION_SECONDS
-                    fade_window = FADE_SECONDS
-                elif key.isdigit() and key != "0":
-                    num = int(key)
-                    if mix_mode:
-                        if 1 <= num <= len(layers):
-                            selected = num - 1
-                    elif 1 <= num <= len(tracks):
-                        switch_track(layers[0], tracks[num - 1])
-                elif not mix_mode and key in ("n", "N", "RIGHT", "b", "B", "LEFT"):
-                    offset = 1 if key in ("n", "N", "RIGHT") else -1
-                    current = layers[0].track.index - 1
-                    switch_track(layers[0], tracks[(current + offset) % len(tracks)])
+                    if key in ("q", "Q"):
+                        exit_reason = "已退出播放"
+                        break
+                    if key in (" ", "p", "P"):
+                        if mix_mode:
+                            target_pause = not all(layer.paused for layer in layers)
+                            for layer in layers:
+                                if layer.paused != target_pause:
+                                    layer.toggle_pause()
+                        else:
+                            layers[0].toggle_pause()
+                    elif key in ("+", "=", "UP"):
+                        layers[selected].nudge_volume(5)
+                    elif key in ("-", "_", "DOWN"):
+                        layers[selected].nudge_volume(-5)
+                    elif key in ("m", "M"):
+                        layers[selected].toggle_mute()
+                    elif key in ("t", "T"):
+                        if timer_deadline is None:
+                            timer_deadline = time.monotonic()
+                        timer_deadline += TIMER_EXTENSION_SECONDS
+                        fade_window = FADE_SECONDS
+                    elif key.isdigit() and key != "0":
+                        num = int(key)
+                        if mix_mode:
+                            if 1 <= num <= len(layers):
+                                selected = num - 1
+                        elif 1 <= num <= len(tracks):
+                            switch_track(layers[0], tracks[num - 1])
+                    elif not mix_mode and key in ("n", "N", "RIGHT", "b", "B", "LEFT"):
+                        offset = 1 if key in ("n", "N", "RIGHT") else -1
+                        current = layers[0].track.index - 1
+                        switch_track(layers[0], tracks[(current + offset) % len(tracks)])
+        finally:
+            if view is not None:
+                view.close()
     if is_tty:
-        sys.stdout.write("\n")
-    print(f"{exit_reason}（本次播放 {format_duration(elapsed_playback)}）", flush=True)
+        configure(sys.stdout)
+        print(
+            STYLE.good("■ ") + STYLE.strong(exit_reason)
+            + STYLE.muted(f"  ·  本次播放 {format_duration(elapsed_playback)}"),
+            flush=True,
+        )
+    else:
+        print(f"{exit_reason}（本次播放 {format_duration(elapsed_playback)}）", flush=True)
     return 0

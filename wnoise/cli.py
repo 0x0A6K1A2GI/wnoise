@@ -21,7 +21,7 @@ from .library import (
 from .player import PlaybackError
 from .session import LayerConfig, run_session
 from .settings import DEFAULT_VOL, MAX_VOL, MIN_VOL, clamp_vol, default_library_dir
-from .terminal import format_duration, print_library
+from .terminal import format_duration, pick_tracks, print_library, set_color_mode
 
 
 def parse_timer(spec: str | None) -> float | None:
@@ -182,18 +182,13 @@ def cmd_mix(args: argparse.Namespace) -> int:
 def cmd_interactive(lib_dir: Path, *, normalize: bool) -> int:
     tracks, meta = scan_library(lib_dir)
     last_played = meta["last_played"]
-    print_library(tracks, lib_dir, last_played)
-    if not tracks or not sys.stdin.isatty():
+    if not tracks or not sys.stdin.isatty() or not sys.stdout.isatty():
+        print_library(tracks, lib_dir, last_played)
         return 0
-    default = preferred_track(tracks, last_played)
-    try:
-        raw = input(f"\n输入编号/关键词播放（回车默认 #{default.index}，多个用空格混音，q 退出）：").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
+    chosen = pick_tracks(tracks, lib_dir, last_played)
+    if not chosen:
         return 0
-    if raw.lower() in ("q", "quit", "exit"):
-        return 0
-    layers = layer_configs_for_targets(tracks, raw.split()) if raw else [LayerConfig(default, default.volume)]
+    layers = [LayerConfig(track, track.volume) for track in chosen]
     return run_session(layers, tracks, lib_dir, None, mix_mode=len(layers) > 1, normalize=normalize)
 
 
@@ -213,9 +208,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"指定音库目录（默认：{default_dir}，也可用环境变量 WHITENOISE_DIR）",
     )
     root_common.add_argument("--no-normalize", action="store_true", help=normalize_help)
+    root_common.add_argument("--no-color", action="store_true", help="关闭彩色与装饰输出")
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--dir",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
+    sub_common.add_argument(
+        "--no-color",
+        action="store_true",
         default=argparse.SUPPRESS,
         help=argparse.SUPPRESS,
     )
@@ -279,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.no_color:
+            set_color_mode(False)
         args.dir = Path(args.dir).expanduser().resolve()
         if args.command is None:
             return cmd_interactive(args.dir, normalize=not args.no_normalize)
