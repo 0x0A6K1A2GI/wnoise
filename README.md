@@ -1,0 +1,58 @@
+# whitenoise (`wnoise`)
+
+纯 Python 标准库编写的轻量白噪音循环播放 CLI，底层优先调用 `mpv`（通过 JSON IPC 实时调音量、暂停、切歌、淡出与混音叠层），缺失时自动降级到 `ffplay`。
+
+## 安装
+
+需要 Python 3 和 `mpv` 或 `ffplay`。在仓库目录运行 `./whitenoise.py --help` 查看用法。
+
+如果 `~/.local/bin` 已加入 `PATH`，可以在仓库目录创建 `wnoise` 命令。
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/whitenoise.py" ~/.local/bin/wnoise
+```
+
+## 默认音库
+
+- 目录：`~/.local/share/wnoise/`（可用 `--dir` 或环境变量 `WHITENOISE_DIR` 覆盖）
+- 元数据：音库目录下的 `.whitenoise.json`（缓存时长、显示名、默认音量、标签、上次播放记录）
+- 使用 `wnoise add` 导入自己的音频，首次导入时会自动创建音库目录。
+- 直接把 `.m4a` / `.mp3` / `.flac` / `.ogg` / `.opus` / `.wav` / `.aac` / `.webm` / `.mka` 放进目录也会被自动识别。
+
+## 常用命令
+
+```bash
+wnoise                                  # 交互式选曲（回车播上次那条，空格分隔多个编号可混音）
+wnoise ls                               # 查看音库列表
+wnoise play                             # 循环播放上次听的那条（首次为第 1 条）
+wnoise play 1 -v 65 -t 45m              # 播第 1 条，音量 65%，45 分钟后淡出停止
+wnoise play 雪夜 -t 1h30m               # 按关键词模糊匹配
+wnoise mix 1:70 2:40 -t 30m             # 多层白噪音叠加循环，独立指定每层音量
+
+wnoise add ~/Downloads/rain.m4a --name "夜雨" --tag "助眠,雨声" -v 75
+wnoise add ~/big.flac --link            # 软链接进音库，不额外占空间
+wnoise add ~/new.mp3 --move             # 移动文件进音库
+wnoise meta 1 --name "冬季小屋雪夜" -v 70 --tag "雪夜,壁炉"
+wnoise rm 2 --delete                    # 从音库删除文件/软链接（软链接不删原文件）
+wnoise dir                              # 显示音库目录路径
+```
+
+## 播放中按键
+
+- `空格` / `p`：暂停 / 继续
+- `+` / `-` 或 `↑` / `↓`：音量 ±5（混音模式下作用于当前选中层）
+- `m`：静音 / 取消静音
+- `n` / `b` 或 `←` / `→`：切换上一条 / 下一条（单轨模式）
+- `1`–`9`：单轨模式跳转对应编号；混音模式切换待调节的层
+- `t`：追加 +15 分钟定时淡出
+- `q` / `Ctrl+C`：立即干净退出
+
+## 环境变量
+
+- `WHITENOISE_DIR`：自定义默认音库路径
+- `WHITENOISE_AO`：透传给 `mpv --ao=<value>`（例如测试时设 `null`）
+
+## 许可证
+
+[MIT](LICENSE)
