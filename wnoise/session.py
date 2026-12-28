@@ -11,6 +11,7 @@ from pathlib import Path
 from types import FrameType
 
 from .library import Track, remember_track
+from .loudness import LoudnessNormalizer
 from .player import PlaybackLayer
 from .terminal import TerminalInput, display_width, format_duration, truncate_display, vol_bar
 
@@ -24,8 +25,22 @@ def run_session(
     timer_seconds: float | None,
     *,
     mix_mode: bool,
+    normalize: bool = True,
 ) -> int:
     stop_flag = False
+    normalizer = LoudnessNormalizer(lib_dir) if normalize else None
+
+    def track_gain(track: Track) -> float:
+        if normalizer is None:
+            return 0.0
+        gain = normalizer.gain_for(track)
+        if gain is None:
+            print(f"「{track.name}」未能分析响度，按原始响度播放。", file=sys.stderr)
+            return 0.0
+        return gain
+
+    # 所有混音层先完成分析，再开始播放和计时。
+    gains = [track_gain(layer.track) for layer in layers] if normalizer else [0.0] * len(layers)
 
     def request_stop(_signum: int, _frame: FrameType | None) -> None:
         nonlocal stop_flag
@@ -71,7 +86,7 @@ def run_session(
         last_line_len = cur_w
 
     def switch_track(track: Track) -> None:
-        layers[0].switch_track(track)
+        layers[0].switch_track(track, gain_db=track_gain(track))
         remember_track(lib_dir, track.filename)
 
     exit_reason = "已停止"
@@ -80,9 +95,9 @@ def run_session(
             previous_handler = signal.signal(signum, request_stop)
             cleanup.callback(signal.signal, signum, previous_handler)
         # 启动前登记清理，后一层或它自己的启动失败时也能回收进程。
-        for layer in layers:
+        for layer, gain in zip(layers, gains):
             cleanup.callback(layer.stop)
-            layer.start()
+            layer.start(gain_db=gain)
         if not mix_mode:
             remember_track(lib_dir, layers[0].track.filename)
 

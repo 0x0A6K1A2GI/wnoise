@@ -16,9 +16,9 @@ class PlaybackSessionTests(unittest.TestCase):
         old_sigterm = signal.getsignal(signal.SIGTERM)
 
         with self.assertRaises(PlaybackError):
-            run_session([started, failed], [], Path.cwd(), None, mix_mode=True)
+            run_session([started, failed], [], Path.cwd(), None, mix_mode=True, normalize=False)
 
-        started.start.assert_called_once_with()
+        started.start.assert_called_once_with(gain_db=0.0)
         started.stop.assert_called_once_with()
         failed.stop.assert_called_once_with()
         self.assertEqual(signal.getsignal(signal.SIGINT), old_sigint)

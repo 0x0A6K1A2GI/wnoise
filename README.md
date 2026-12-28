@@ -4,7 +4,7 @@
 
 ## 安装
 
-需要 Python 3.10 或更新版本，以及 `mpv` 或 `ffplay`。有 `ffprobe` 时会读取音频时长。
+需要 Python 3.10 或更新版本，以及 `mpv` 或 `ffplay`。自动响度均衡使用 `ffmpeg`，音频时长读取使用 `ffprobe`。
 
 克隆仓库后，在仓库目录安装。
 
@@ -42,6 +42,14 @@ wnoise rm 2 --delete                    # 从音库删除文件/软链接（软�
 wnoise dir                              # 显示音库目录路径
 ```
 
+## 自动响度均衡
+
+单轨播放和混音默认按 EBU R128 分析每条音轨，目标为 −20 LUFS。增益在播放时应用，并为采样中测到的峰值保留余量。`-v`、混音里的 `音轨:音量` 和播放中的音量键仍可以调整相对音量。
+
+首次播放时会测量并缓存结果。长录音取开头、中段和后段各 15 秒。文件变化后会重新测量。没有可用的测量结果且 `ffmpeg` 无法完成分析时，会按原始响度播放。
+
+如需临时关闭均衡，运行 `wnoise play 1 --no-normalize`、`wnoise mix 1 2 --no-normalize` 或 `wnoise --no-normalize`。
+
 ## 播放中按键
 
 以下实时播放控制以 `mpv` 为准。`ffplay` 提供基本循环、切歌和定时停止。
@@ -61,7 +69,7 @@ wnoise dir                              # 显示音库目录路径
 
 ## 开发
 
-源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器启动失败时的资源清理。
+源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器资源清理和响度均衡。
 
 ## 许可证
 

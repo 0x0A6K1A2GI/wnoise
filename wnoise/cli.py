@@ -166,17 +166,20 @@ def cmd_play(args: argparse.Namespace) -> int:
     track = resolve_track(tracks, args.target) if args.target else preferred_track(tracks, meta["last_played"])
     volume = args.volume if args.volume is not None else track.volume
     timer = parse_timer(args.timer)
-    return run_session([PlaybackLayer(track, volume)], tracks, args.dir, timer, mix_mode=False)
+    return run_session(
+        [PlaybackLayer(track, volume)], tracks, args.dir, timer,
+        mix_mode=False, normalize=not args.no_normalize,
+    )
 
 
 def cmd_mix(args: argparse.Namespace) -> int:
     tracks, _ = scan_library(args.dir)
     layers = layers_for_targets(tracks, args.targets)
     timer = parse_timer(args.timer)
-    return run_session(layers, tracks, args.dir, timer, mix_mode=True)
+    return run_session(layers, tracks, args.dir, timer, mix_mode=True, normalize=not args.no_normalize)
 
 
-def cmd_interactive(lib_dir: Path) -> int:
+def cmd_interactive(lib_dir: Path, *, normalize: bool) -> int:
     tracks, meta = scan_library(lib_dir)
     last_played = meta["last_played"]
     print_library(tracks, lib_dir, last_played)
@@ -191,7 +194,7 @@ def cmd_interactive(lib_dir: Path) -> int:
     if raw.lower() in ("q", "quit", "exit"):
         return 0
     layers = layers_for_targets(tracks, raw.split()) if raw else [PlaybackLayer(default, default.volume)]
-    return run_session(layers, tracks, lib_dir, None, mix_mode=len(layers) > 1)
+    return run_session(layers, tracks, lib_dir, None, mix_mode=len(layers) > 1, normalize=normalize)
 
 
 def cmd_dir(args: argparse.Namespace) -> int:
@@ -202,12 +205,14 @@ def cmd_dir(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     default_dir = default_library_dir()
     volume_range = f"{MIN_VOL}–{MAX_VOL}%%"  # argparse 会展开帮助字符串里的百分号。
+    normalize_help = "按原始响度播放（默认自动均衡）"
     root_common = argparse.ArgumentParser(add_help=False)
     root_common.add_argument(
         "--dir",
         default=str(default_dir),
         help=f"指定音库目录（默认：{default_dir}，也可用环境变量 WHITENOISE_DIR）",
     )
+    root_common.add_argument("--no-normalize", action="store_true", help=normalize_help)
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--dir",
@@ -235,6 +240,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_mix.add_argument("targets", nargs="+", help="音轨列表，支持 `目标:音量` 指定每层初始音量")
     p_mix.add_argument("-t", "--timer", help="定时停止并淡出")
     p_mix.set_defaults(func=cmd_mix)
+    for playback_parser in (p_play, p_mix):
+        playback_parser.add_argument(
+            "--no-normalize", action="store_true", default=argparse.SUPPRESS, help=normalize_help
+        )
 
     p_add = sub.add_parser("add", parents=[sub_common], help="往音库添加本地音频文件")
     p_add.add_argument("file", help="要添加的音频文件路径")
@@ -272,8 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.dir = Path(args.dir).expanduser().resolve()
         if args.command is None:
-            return cmd_interactive(args.dir)
+            return cmd_interactive(args.dir, normalize=not args.no_normalize)
         return args.func(args)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
     except (LibraryError, PlaybackError, OSError) as error:
         print(error, file=sys.stderr)
         return 1

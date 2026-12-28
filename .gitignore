@@ -5,3 +5,4 @@ __pycache__/
 /.venv/
 /audio/
 .whitenoise.json
+.wnoise-loudness.sqlite3*

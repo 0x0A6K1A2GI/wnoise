@@ -29,6 +29,7 @@ class PlaybackLayer:
         self.fade_scale = 1.0
         self.paused = False
         self.muted = False
+        self._gain_db = 0.0
         self.proc: subprocess.Popen[bytes] | None = None
         self.sock_path: Path | None = None
         self.use_mpv = shutil.which("mpv") is not None
@@ -39,7 +40,9 @@ class PlaybackLayer:
             return 0
         return clamp_vol(self.base_volume * self.fade_scale)
 
-    def start(self) -> None:
+    def start(self, *, gain_db: float = 0.0) -> None:
+        self._gain_db = gain_db
+        gain_filter = f"volume={gain_db:.2f}dB" if gain_db else None
         if self.use_mpv:
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="wnoise-")
             self.sock_path = Path(self._tmp_dir.name) / "mpv.sock"
@@ -57,6 +60,8 @@ class PlaybackLayer:
             ao = os.environ.get("WHITENOISE_AO")
             if ao:
                 cmd.append(f"--ao={ao}")
+            if gain_filter:
+                cmd.append(f"--af-add=lavfi=[{gain_filter}]")
             cmd.append(str(self.track.path))
             self.proc = subprocess.Popen(
                 cmd,
@@ -88,9 +93,12 @@ class PlaybackLayer:
                 "-volume",
                 str(min(100, volume)),
             ]
+            filters = [gain_filter] if gain_filter else []
             # ffplay 的启动音量最高为 100，超出的增益交给音频滤镜。
             if volume > 100:
-                cmd.extend(["-af", f"volume={volume / 100:g}"])
+                filters.append(f"volume={volume / 100:g}")
+            if filters:
+                cmd.extend(["-af", ",".join(filters)])
             cmd.append(str(self.track.path))
             self.proc = subprocess.Popen(
                 cmd,
@@ -136,17 +144,18 @@ class PlaybackLayer:
         self.fade_scale = max(0.0, min(1.0, scale))
         self.sync_volume()
 
-    def switch_track(self, track: Track) -> None:
+    def switch_track(self, track: Track, *, gain_db: float = 0.0) -> None:
         self.track = track
         self.base_volume = track.volume
         self.paused = False
-        if self.use_mpv and self._ipc_send(["loadfile", str(track.path), "replace"]):
+        # 增益改变时重新启动，避免新音轨开头短暂套用旧音轨的增益。
+        if self.use_mpv and gain_db == self._gain_db and self._ipc_send(["loadfile", str(track.path), "replace"]):
             self._ipc_send(["set_property", "loop-file", "inf"])
             self._ipc_send(["set_property", "pause", False])
             self.sync_volume()
         else:
             self.stop()
-            self.start()
+            self.start(gain_db=gain_db)
 
     def stop(self) -> None:
         try:
