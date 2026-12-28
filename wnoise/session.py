@@ -13,7 +13,7 @@ from types import FrameType
 from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
 from .native_player import NativeLayer, selected_native_player
-from .player import PlaybackLayer
+from .player import PlaybackError, PlaybackLayer
 from .terminal import TerminalInput, display_width, format_duration, truncate_display, vol_bar
 
 FADE_SECONDS = 15.0
@@ -30,11 +30,7 @@ def run_session(
 ) -> int:
     stop_flag = False
     normalizer = LoudnessNormalizer(lib_dir) if normalize else None
-    native = selected_native_player()
-    native_layers = (
-        [NativeLayer(layer, index, native) for index, layer in enumerate(playback_layers)] if native else []
-    )
-    layers = native_layers if native else playback_layers
+    layers: list[PlaybackLayer] | list[NativeLayer] = playback_layers
 
     def track_gain(track: Track) -> float:
         if normalizer is None:
@@ -46,7 +42,7 @@ def run_session(
         return gain
 
     # 所有混音层先完成分析，再开始播放和计时。
-    gains = [track_gain(layer.track) for layer in layers] if normalizer else [0.0] * len(layers)
+    gains = [track_gain(layer.track) for layer in playback_layers] if normalizer else [0.0] * len(playback_layers)
 
     def request_stop(_signum: int, _frame: FrameType | None) -> None:
         nonlocal stop_flag
@@ -100,16 +96,28 @@ def run_session(
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_handler = signal.signal(signum, request_stop)
             cleanup.callback(signal.signal, signum, previous_handler)
-        # 启动前登记清理，后一层或它自己的启动失败时也能回收进程。
-        if native:
-            cleanup.callback(native.stop)
-            native.start(native_layers, gains)
-            backend = "C 混音播放器"
-        else:
+        native = selected_native_player()
+        if native is not None:
+            native_layers = [NativeLayer(layer, index, native) for index, layer in enumerate(playback_layers)]
+            # C 后端启动失败时，先回收进程和控制连接，再打开备用播放器。
+            with ExitStack() as attempt:
+                attempt.callback(native.stop)
+                try:
+                    native.start(native_layers, gains)
+                except (PlaybackError, OSError) as error:
+                    print(f"切换备用播放器（{error}）", file=sys.stderr)
+                    native = None
+                else:
+                    cleanup.callback(attempt.pop_all().close)
+                    layers = native_layers
+
+        if native is None:
             for layer, gain in zip(playback_layers, gains):
                 cleanup.callback(layer.stop)
                 layer.start(gain_db=gain)
             backend = "mpv 无缝循环" if playback_layers[0].use_mpv else "ffplay 基础循环"
+        else:
+            backend = "C 混音播放器"
         if not mix_mode:
             remember_track(lib_dir, layers[0].track.filename)
 

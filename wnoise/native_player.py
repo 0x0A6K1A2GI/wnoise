@@ -112,15 +112,11 @@ class NativeLayer(VolumeControl):
 
 
 def selected_native_player() -> NativePlayer | None:
-    if os.environ.get("WHITENOISE_PLAYER") != "c":
+    if sys.platform != "linux" or os.environ.get("WHITENOISE_PLAYER") == "mpv":
         return None
-    if sys.platform != "linux":
-        raise PlaybackError("实验 C 播放器目前仅支持 Linux。")
-    built = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
-    executable = str(built) if os.access(built, os.X_OK) else shutil.which("wnoise-player")
-    if not executable:
-        raise PlaybackError("找不到 wnoise-player。请在仓库目录运行 `make c-player`。")
     output = os.environ.get("WHITENOISE_AO") or "pulse"
     if output not in {"pulse", "null"}:
-        raise PlaybackError("C 播放器支持的 WHITENOISE_AO 值为 pulse 和 null。")
-    return NativePlayer(executable, output)
+        return None  # mpv 支持更多输出驱动，沿用用户选择的驱动。
+    built = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
+    executable = shutil.which(str(built)) or shutil.which("wnoise-player")
+    return NativePlayer(executable, output) if executable else None

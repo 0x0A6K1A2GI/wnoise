@@ -1,10 +1,10 @@
 # whitenoise (`wnoise`)
 
-纯 Python 标准库编写的轻量白噪音循环播放 CLI，底层优先调用 `mpv`（通过 JSON IPC 实时调音量、暂停、切歌、淡出与混音叠层），缺失时自动降级到 `ffplay`。
+轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 上优先使用原生 C 播放器，C 播放器不可用或启动失败时自动切换到 `mpv`。仅安装了 `ffplay` 时也能使用基本播放功能。
 
 ## 安装
 
-需要 Python 3.10 或更新版本，以及 `mpv` 或 `ffplay`。自动响度均衡使用 `ffmpeg`，音频时长读取使用 `ffprobe`。
+需要 Python 3.10 或更新版本。自动响度均衡使用 `ffmpeg`，音频时长读取使用 `ffprobe`。
 
 克隆仓库后，在仓库目录安装。
 
@@ -14,6 +14,15 @@ wnoise --help
 ```
 
 在 Python 虚拟环境中也可以用 `python -m pip install .` 安装。在源码目录可直接运行 `python -m wnoise --help` 或 `./whitenoise.py --help`。
+
+在 Linux 上使用 C 后端需安装 C 编译器、`make`、`pkg-config`，以及 FFmpeg（5.1 或更新）和 PulseAudio 的开发库。PipeWire 的 PulseAudio 兼容服务也支持音频输出。
+
+```sh
+make c-player
+install -Dm755 build/wnoise-player ~/.local/bin/wnoise-player
+```
+
+从源码运行时会直接发现 `build/wnoise-player`，可以省略 `install`。用 pipx 或 pip 安装的命令从 `PATH` 查找 `wnoise-player`。也可以只安装 `mpv` 使用备用后端。
 
 ## 默认音库
 
@@ -52,7 +61,7 @@ wnoise dir                              # 显示音库目录路径
 
 ## 播放中按键
 
-以下实时播放控制以 `mpv` 为准。`ffplay` 提供基本循环、切歌和定时停止。
+C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、切歌和定时停止。
 
 - `空格` / `p`：暂停 / 继续
 - `+` / `-` 或 `↑` / `↓`：音量 ±5（混音模式下作用于当前选中层）
@@ -65,23 +74,16 @@ wnoise dir                              # 显示音库目录路径
 ## 环境变量
 
 - `WHITENOISE_DIR`：自定义默认音库路径
-- `WHITENOISE_AO`：透传给 `mpv --ao=<value>`（例如测试时设 `null`）
+- `WHITENOISE_PLAYER`：设为 `mpv` 可跳过 C 后端
+- `WHITENOISE_AO`：C 后端支持 `pulse`（默认）和 `null`（无声测试）。其他值由 `mpv` 的 `--ao` 处理
 
 ## 开发
 
 源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器资源清理和响度均衡。
 
-### 实验 C 播放后端
+### C 播放后端
 
-在 Linux 上安装 C 编译器、`make`、`pkg-config`，以及 FFmpeg（5.1 或更新）和 PulseAudio 的开发库。PulseAudio 输出也可通过 PipeWire 的 PulseAudio 兼容服务使用。
-
-```sh
-make c-player
-WHITENOISE_PLAYER=c ./whitenoise.py play 1
-WHITENOISE_PLAYER=c ./whitenoise.py mix 1:60 2:45
-```
-
-Python 处理音库、响度测量、按键和定时。`build/wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。`WHITENOISE_AO=null` 可用于无声验证。使用 pipx 安装的命令时，可将编译产物放到 `PATH` 下的目录。普通 `wnoise` 命令仍使用默认播放器。
+Python 处理音库、响度测量、按键和定时。`wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。
 
 对于常见的单音轨 AAC-LC `.m4a`，C 后端直接分页读取文件内的采样表，长录音无需在内存中保存每个 AAC 包的索引。其他格式和含复杂编辑的 M4A 交由 FFmpeg 解复用。
 
