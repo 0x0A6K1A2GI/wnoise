@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
@@ -20,25 +21,46 @@ class PlaybackError(Exception):
     """播放器无法启动或建立控制连接。"""
 
 
-class PlaybackLayer:
-    """单个无限循环的音频层（优先 mpv + JSON IPC，缺失时降级 ffplay）。"""
-
+class VolumeControl(ABC):
     def __init__(self, track: Track, volume: int):
         self.track = track
         self.base_volume = clamp_vol(volume)
         self.fade_scale = 1.0
         self.paused = False
         self.muted = False
-        self._gain_db = 0.0
-        self.proc: subprocess.Popen[bytes] | None = None
-        self.sock_path: Path | None = None
-        self.use_mpv = shutil.which("mpv") is not None
-        self._tmp_dir: tempfile.TemporaryDirectory | None = None
 
     def effective_volume(self) -> int:
         if self.muted:
             return 0
         return clamp_vol(self.base_volume * self.fade_scale)
+
+    @abstractmethod
+    def sync_volume(self) -> None:
+        """将音量状态同步给播放器。"""
+
+    def nudge_volume(self, delta: int) -> None:
+        self.base_volume = clamp_vol(self.base_volume + delta)
+        self.sync_volume()
+
+    def toggle_mute(self) -> None:
+        self.muted = not self.muted
+        self.sync_volume()
+
+    def set_fade(self, scale: float) -> None:
+        self.fade_scale = max(0.0, min(1.0, scale))
+        self.sync_volume()
+
+
+class PlaybackLayer(VolumeControl):
+    """单个无限循环的音频层（优先 mpv + JSON IPC，缺失时降级 ffplay）。"""
+
+    def __init__(self, track: Track, volume: int):
+        super().__init__(track, volume)
+        self._gain_db = 0.0
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.sock_path: Path | None = None
+        self.use_mpv = shutil.which("mpv") is not None
+        self._tmp_dir: tempfile.TemporaryDirectory | None = None
 
     def start(self, *, gain_db: float = 0.0) -> None:
         self._gain_db = gain_db
@@ -130,23 +152,11 @@ class PlaybackLayer:
     def sync_volume(self) -> None:
         self._ipc_send(["set_property", "volume", self.effective_volume()])
 
-    def nudge_volume(self, delta: int) -> None:
-        self.base_volume = clamp_vol(self.base_volume + delta)
-        self.sync_volume()
-
-    def toggle_mute(self) -> None:
-        self.muted = not self.muted
-        self.sync_volume()
-
     def toggle_pause(self) -> None:
         if not self.use_mpv:
             return
         self.paused = not self.paused
         self._ipc_send(["set_property", "pause", self.paused])
-
-    def set_fade(self, scale: float) -> None:
-        self.fade_scale = max(0.0, min(1.0, scale))
-        self.sync_volume()
 
     def switch_track(self, track: Track, *, gain_db: float = 0.0) -> None:
         self.track = track

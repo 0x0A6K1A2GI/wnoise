@@ -12,6 +12,7 @@ from types import FrameType
 
 from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
+from .native_player import NativeLayer, selected_native_player
 from .player import PlaybackLayer
 from .terminal import TerminalInput, display_width, format_duration, truncate_display, vol_bar
 
@@ -19,7 +20,7 @@ FADE_SECONDS = 15.0
 
 
 def run_session(
-    layers: list[PlaybackLayer],
+    playback_layers: list[PlaybackLayer],
     tracks: list[Track],
     lib_dir: Path,
     timer_seconds: float | None,
@@ -29,6 +30,11 @@ def run_session(
 ) -> int:
     stop_flag = False
     normalizer = LoudnessNormalizer(lib_dir) if normalize else None
+    native = selected_native_player()
+    native_layers = (
+        [NativeLayer(layer, index, native) for index, layer in enumerate(playback_layers)] if native else []
+    )
+    layers = native_layers if native else playback_layers
 
     def track_gain(track: Track) -> float:
         if normalizer is None:
@@ -95,14 +101,19 @@ def run_session(
             previous_handler = signal.signal(signum, request_stop)
             cleanup.callback(signal.signal, signum, previous_handler)
         # 启动前登记清理，后一层或它自己的启动失败时也能回收进程。
-        for layer, gain in zip(layers, gains):
-            cleanup.callback(layer.stop)
-            layer.start(gain_db=gain)
+        if native:
+            cleanup.callback(native.stop)
+            native.start(native_layers, gains)
+            backend = "C 混音播放器"
+        else:
+            for layer, gain in zip(playback_layers, gains):
+                cleanup.callback(layer.stop)
+                layer.start(gain_db=gain)
+            backend = "mpv 无缝循环" if playback_layers[0].use_mpv else "ffplay 基础循环"
         if not mix_mode:
             remember_track(lib_dir, layers[0].track.filename)
 
         start_time = last_tick = time.monotonic()
-        backend = "mpv 无缝循环" if layers[0].use_mpv else "ffplay 基础循环"
         if mix_mode:
             print(f"混音循环已启动（{backend}）｜按键：1-9 选层  +/- 或 ↑↓ 调音量  m 静音  空格 暂停  t +15m定时  q 退出")
             for i, layer in enumerate(layers, start=1):

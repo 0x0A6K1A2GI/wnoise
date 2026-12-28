@@ -71,6 +71,18 @@ wnoise dir                              # 显示音库目录路径
 
 源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器资源清理和响度均衡。
 
+### 实验 C 播放后端
+
+在 Linux 上安装 C 编译器、`make`、`pkg-config`，以及 FFmpeg（5.1 或更新）和 PulseAudio 的开发库。PulseAudio 输出也可通过 PipeWire 的 PulseAudio 兼容服务使用。
+
+```sh
+make c-player
+WHITENOISE_PLAYER=c ./whitenoise.py play 1
+WHITENOISE_PLAYER=c ./whitenoise.py mix 1:60 2:45
+```
+
+Python 处理音库、响度测量、按键和定时。`build/wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。`WHITENOISE_AO=null` 可用于无声验证。使用 pipx 安装的命令时，可将编译产物放到 `PATH` 下的目录。普通 `wnoise` 命令仍使用默认播放器。
+
 ## 许可证
 
 [MIT](LICENSE)
