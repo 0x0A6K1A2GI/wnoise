@@ -91,9 +91,12 @@ def edit_track_metadata(
     tags: list[str] | None,
     clear_tags: bool = False,
     duration: float | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     meta = load_meta(lib_dir)
     entry = dict(meta["tracks"].get(path.name) or {})
+    if extra:
+        entry.update(extra)
     if name is not None:
         if name.strip():
             entry["name"] = name.strip()
