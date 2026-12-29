@@ -512,6 +512,15 @@ def reflowed_rows(lines: Sequence[str], cols: int) -> int:
     return sum(_wrapped_rows(line, cols) for line in lines)
 
 
+def _clear_rows(lines: Sequence[str], last_cols: int, drawn: int) -> int:
+    """退出清理时要擦除的行数；若终端列宽已变化，按当前列宽重新计算软换行后的行数。"""
+    if lines and last_cols:
+        cols = terminal_size()[0]
+        if cols != last_cols:
+            return reflowed_rows(lines, cols)
+    return drawn
+
+
 def _draw_block(out: Any, lines: list[str], previous: int) -> None:
     if previous:
         out.write(f"\x1b[{previous}A")
@@ -549,14 +558,14 @@ def pick_tracks(
     state = PickerState(len(tracks))
     out = sys.stdout
     drawn = 0
+    last_lines: list[str] = []
+    last_cols = 0
     out.write("\x1b[?25l")
     out.flush()
     try:
         with TerminalInput() as term:
             dirty = True
             last_size: tuple[int, int] | None = None
-            last_lines: list[str] = []
-            last_cols = 0
             while True:
                 size = terminal_size()
                 if dirty or size != last_size:
@@ -595,7 +604,7 @@ def pick_tracks(
                     if index < state.count:
                         state.cursor = index
     finally:
-        _clear_block(out, drawn)
+        _clear_block(out, _clear_rows(last_lines, last_cols, drawn))
         out.write("\x1b[?25h")
         out.flush()
 
@@ -711,7 +720,7 @@ class PlaybackView:
 
     def close(self) -> None:
         out = sys.stdout
-        _clear_block(out, self.drawn)
+        _clear_block(out, _clear_rows(self._last_lines, self._last_cols, self.drawn))
         self.drawn = 0
         self._last_lines = []
         self._last_cols = 0
