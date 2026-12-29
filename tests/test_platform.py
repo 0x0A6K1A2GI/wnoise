@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,11 +68,12 @@ class MpvSocketDirTests(unittest.TestCase):
 
 
 class NativePlayerSelectionTests(unittest.TestCase):
-    def select(self, platform, output=""):
+    def select(self, platform, output="", supported=True):
         with (
             patch.dict(os.environ, {"WHITENOISE_PLAYER": "", "WHITENOISE_AO": output}),
             patch.object(native_player.sys, "platform", platform),
             patch.object(native_player.shutil, "which", return_value="/usr/local/bin/wnoise-player"),
+            patch.object(native_player, "helper_protocol_supported", return_value=supported),
         ):
             return selected_native_player()
 
@@ -84,6 +86,13 @@ class NativePlayerSelectionTests(unittest.TestCase):
         player = self.select("linux")
         self.assertIsInstance(player, NativePlayer)
         self.assertEqual(player.output, "pulse")
+
+    def test_old_helper_without_protocol_is_skipped(self):
+        self.assertIsNone(self.select("linux", supported=False))
+
+    def test_protocol_probe_rejects_binaries_that_do_not_answer(self):
+        self.assertFalse(native_player.helper_protocol_supported("/nonexistent/wnoise-player"))
+        self.assertFalse(native_player.helper_protocol_supported(sys.executable))
 
     def test_other_output_driver_is_left_to_mpv(self):
         self.assertIsNone(self.select("darwin", "pulse"))

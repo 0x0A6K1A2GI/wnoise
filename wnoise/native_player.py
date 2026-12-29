@@ -133,6 +133,25 @@ class NativeLayer(LayerControls):
         self.native_player.replace(self)
 
 
+HELPER_PROTOCOL = 2
+
+
+def helper_protocol_supported(executable: str) -> bool:
+    """确认 wnoise-player 支持当前控制协议；旧版 helper 直接跳过，避免启动时等待超时。"""
+    try:
+        result = subprocess.run(
+            [executable, "--protocol"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            env=audio_process_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == str(HELPER_PROTOCOL)
+
+
 def _platform_output() -> tuple[str, set[str]]:
     if sys.platform == "darwin":
         return "coreaudio", {"coreaudio", "null"}
@@ -148,4 +167,6 @@ def selected_native_player() -> NativePlayer | None:
         return None  # mpv 支持更多输出驱动，沿用用户选择的驱动。
     built = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
     executable = shutil.which(str(built)) or shutil.which("wnoise-player")
-    return NativePlayer(executable, output) if executable else None
+    if not executable or not helper_protocol_supported(executable):
+        return None
+    return NativePlayer(executable, output)

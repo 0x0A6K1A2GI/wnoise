@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 
 from wnoise.library import Track
-from wnoise.native_player import NativeLayer, NativePlayer
+from wnoise.native_player import HELPER_PROTOCOL, NativeLayer, NativePlayer, helper_protocol_supported
 
 
 HELPER = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
@@ -41,6 +41,12 @@ def recv_message(sock):
 
 @unittest.skipUnless(HELPER.is_file(), "run make c-player to test the native backend")
 class NativePlayerTests(unittest.TestCase):
+    def test_protocol_probe_reports_current_version(self):
+        result = subprocess.run([HELPER, "--protocol"], capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), str(HELPER_PROTOCOL))
+        self.assertTrue(helper_protocol_supported(str(HELPER)))
+
     def render_pcm(self, length, *layers):
         control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with control, child:

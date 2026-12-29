@@ -23,6 +23,7 @@
 #include <libavutil/log.h>
 
 #define BLOCK_NS 10000000L
+#define CONTROL_PROTOCOL 2
 
 typedef struct {
     Decoder *decoder;
@@ -164,7 +165,7 @@ static void pace_output(struct timespec *next)
     }
 }
 
-static int playback(int control, Layer *layers, size_t count, Output *output, int pcm)
+static int playback(int control, Layer *layers, size_t count, Output *output, int pcm, int ready_sent)
 {
     struct timespec next = {0};
     int timeout = 0;
@@ -201,7 +202,15 @@ static int playback(int control, Layer *layers, size_t count, Output *output, in
             char error[256];
             if (output_write(output, mix, sizeof(mix), error, sizeof(error)) < 0) {
                 fprintf(stderr, "wnoise-player: %s\n", error);
+                if (!ready_sent)
+                    report_error(control, error);
                 return 1;
+            }
+            if (!ready_sent) {
+                // 首次真正输出成功后才报告就绪，启动失败可让 Python 立即回退到 mpv。
+                if (reply(control, "ok") < 0)
+                    return 1;
+                ready_sent = 1;
             }
         } else {
             if (pcm && fwrite(mix, sizeof(mix), 1, stdout) != 1)
@@ -214,6 +223,10 @@ static int playback(int control, Layer *layers, size_t count, Output *output, in
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--protocol")) {
+        printf("%d\n", CONTROL_PROTOCOL);
+        return 0;
+    }
     if (argc < 5 || argc % 2 == 0) {
         fprintf(stderr, "usage: wnoise-player CONTROL_FD %s|null|pcm GAIN PATH [GAIN PATH ...]\n", OUTPUT_NAME);
         return 2;
@@ -265,8 +278,10 @@ int main(int argc, char **argv)
             goto cleanup;
         }
     }
-    if (reply(control, "ok") == 0)
-        status = playback(control, layers, count, output, pcm);
+    int ready_sent = !use_output;
+    if (ready_sent && reply(control, "ok") != 0)
+        goto cleanup;
+    status = playback(control, layers, count, output, pcm, ready_sent);
 
 cleanup:
     output_close(output);
