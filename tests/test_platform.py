@@ -1,0 +1,69 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from wnoise import settings
+from wnoise.player import MPV_SOCKET_PATH_MAX, mpv_socket_dir
+
+
+class DefaultLibraryDirTests(unittest.TestCase):
+    def test_env_override_wins(self):
+        with patch.dict(os.environ, {"WHITENOISE_DIR": "/data/noise"}):
+            self.assertEqual(settings.default_library_dir(), Path("/data/noise"))
+
+    def test_installed_macos_uses_application_support(self):
+        with (
+            patch.dict(os.environ, {"WHITENOISE_DIR": ""}),
+            patch.object(settings, "__file__", "/opt/homebrew/lib/python3.12/site-packages/wnoise/settings.py"),
+            patch.object(settings.sys, "platform", "darwin"),
+            patch.object(Path, "home", return_value=Path("/Users/tester")),
+        ):
+            self.assertEqual(
+                settings.default_library_dir(),
+                Path("/Users/tester/Library/Application Support/wnoise"),
+            )
+
+    def test_installed_linux_uses_local_share(self):
+        with (
+            patch.dict(os.environ, {"WHITENOISE_DIR": ""}),
+            patch.object(settings, "__file__", "/usr/lib/python3.12/site-packages/wnoise/settings.py"),
+            patch.object(settings.sys, "platform", "linux"),
+            patch.object(Path, "home", return_value=Path("/home/tester")),
+        ):
+            self.assertEqual(
+                settings.default_library_dir(),
+                Path("/home/tester/.local/share/wnoise"),
+            )
+
+
+class MpvSocketDirTests(unittest.TestCase):
+    def test_short_tempdir_used_directly(self):
+        with tempfile.TemporaryDirectory() as base:
+            with patch.object(tempfile, "tempdir", base):
+                directory = mpv_socket_dir()
+                try:
+                    self.assertEqual(Path(directory.name).parent, Path(base))
+                finally:
+                    directory.cleanup()
+
+    @unittest.skipUnless(Path("/tmp").is_dir() and os.access("/tmp", os.W_OK), "需要可写的 /tmp")
+    def test_long_tempdir_falls_back_to_tmp(self):
+        with tempfile.TemporaryDirectory() as base:
+            deep = Path(base) / ("x" * 60) / ("y" * 30)
+            deep.mkdir(parents=True)
+            with patch.object(tempfile, "tempdir", str(deep)):
+                directory = mpv_socket_dir()
+                try:
+                    self.assertEqual(Path(directory.name).parent, Path("/tmp"))
+                    self.assertLessEqual(
+                        len(os.fsencode(str(Path(directory.name) / "mpv.sock"))),
+                        MPV_SOCKET_PATH_MAX,
+                    )
+                finally:
+                    directory.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -109,7 +110,10 @@ class MprisMetadataTests(unittest.TestCase):
         self.assertEqual(service.snapshot(), state)
 
 
-@unittest.skipUnless(dbus is not None and shutil.which("dbus-daemon"), "需要 dbus-python 与 dbus-daemon")
+@unittest.skipUnless(
+    sys.platform == "linux" and dbus is not None and shutil.which("dbus-daemon"),
+    "MPRIS 仅在 Linux 启用，且需要 dbus-python 与 dbus-daemon",
+)
 class MediaServiceBusTests(unittest.TestCase):
     def setUp(self):
         self.daemon = subprocess.Popen(

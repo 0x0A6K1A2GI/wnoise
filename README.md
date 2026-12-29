@@ -1,6 +1,6 @@
 # whitenoise (`wnoise`)
 
-轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 上优先使用原生 C 播放器，C 播放器不可用或启动失败时自动切换到 `mpv`。仅安装了 `ffplay` 时也能使用基本播放功能。
+轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 上优先使用原生 C 播放器，C 播放器不可用或启动失败时自动切换到 `mpv`；在 macOS 上使用 `mpv`（或 `ffplay`）播放。仅安装了 `ffplay` 时也能使用基本播放功能。
 
 ## 安装
 
@@ -24,9 +24,16 @@ install -Dm755 build/wnoise-player ~/.local/bin/wnoise-player
 
 从源码运行时会直接发现 `build/wnoise-player`，可以省略 `install`。用 pipx 或 pip 安装的命令从 `PATH` 查找 `wnoise-player`。也可以只安装 `mpv` 使用备用后端。
 
+在 macOS 上无需编译 C 后端，用 Homebrew 安装 `mpv` 和 `ffmpeg` 即可使用全部播放与响度均衡功能。
+
+```sh
+brew install mpv ffmpeg
+pipx install .
+```
+
 ## 默认音库
 
-- 目录：`~/.local/share/wnoise/`（可用 `--dir` 或环境变量 `WHITENOISE_DIR` 覆盖）
+- 目录：Linux 为 `~/.local/share/wnoise/`，macOS 为 `~/Library/Application Support/wnoise/`（可用 `--dir` 或环境变量 `WHITENOISE_DIR` 覆盖）
 - 元数据：音库目录下的 `.whitenoise.json`（缓存时长、显示名、默认音量、标签、上次播放记录）
 - 使用 `wnoise add` 导入自己的音频，首次导入时会自动创建音库目录。
 - 直接把 `.m4a` / `.mp3` / `.flac` / `.ogg` / `.opus` / `.wav` / `.aac` / `.webm` / `.mka` 放进目录也会被自动识别。
@@ -84,6 +91,7 @@ C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、�
 - 元数据：标题（混音时为各层名称以 ` + ` 连接）、`wnoise`、标签列表（混音时为「混音」）、文件地址与单轨时长；播放位置按循环取模
 - 支持的控制：播放 / 暂停、音量、单轨模式的上一条 / 下一条、停止
 - 需要 Python 的 D-Bus 绑定（Arch 上安装 `python-dbus` 和 `python-gobject`，或 `pip install '.[mpris]'`）；缺少时自动跳过，不影响播放。设置 `WHITENOISE_MPRIS=0` 可关闭
+- MPRIS 仅在 Linux 上启用，macOS 等其他平台自动跳过
 
 ## 环境变量
 
