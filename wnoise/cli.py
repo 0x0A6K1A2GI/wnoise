@@ -30,18 +30,11 @@ from .library import (
     resolve_track,
     scan_library,
 )
+from .output import CommandParser, DownloadProgress, message, print_library, print_search
 from .player import PlaybackError
 from .session import LayerConfig, run_session
 from .settings import DEFAULT_VOL, MAX_VOL, MIN_VOL, clamp_vol, default_library_dir
-from .terminal import (
-    format_duration,
-    pad_display,
-    pick_tracks,
-    print_library,
-    right_pad,
-    set_color_mode,
-    truncate_display,
-)
+from .terminal import configure, format_duration, set_color_mode, supports_panel
 
 
 def parse_timer(spec: str | None) -> float | None:
@@ -115,7 +108,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     if not has_audio:
         raise LibraryError(f"文件里没有检测到音频流：{src}")
     if src.suffix.lower() not in AUDIO_EXTS:
-        print(f"提示：扩展名 {src.suffix or '(无)'} 不在默认扫描列表里，可能无法被自动发现。")
+        message(f"提示：扩展名 {src.suffix or '(无)'} 不在默认扫描列表里，可能无法被自动发现。")
 
     lib_dir.mkdir(parents=True, exist_ok=True)
     dest_name = Path(args.filename).name if args.filename else src.name
@@ -124,7 +117,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     dest = lib_dir / dest_name
     if dest.exists() or dest.is_symlink():
         if dest.resolve() == src:
-            print(f"文件已在音库中：{dest.name}")
+            message(f"文件已在音库中：{dest.name}")
         elif not args.force:
             raise LibraryError(f"音库里已存在同名文件：{dest.name}（如需覆盖请加 --force）")
         else:
@@ -148,9 +141,9 @@ def cmd_add(args: argparse.Namespace) -> int:
     )
 
     display_name = entry.get("name") or dest.stem
-    print(f"{action}：{display_name} -> {dest}")
+    message(f"{action}：{display_name} -> {dest}")
     if duration is not None:
-        print(f"时长：{format_duration(duration)}｜默认音量：{entry.get('volume', DEFAULT_VOL)}%")
+        message(f"时长：{format_duration(duration)}｜默认音量：{entry.get('volume', DEFAULT_VOL)}%", detail=True)
     return 0
 
 
@@ -160,8 +153,8 @@ def cmd_meta(args: argparse.Namespace) -> int:
     entry = edit_track_metadata(
         args.dir, track.path, name=args.name, volume=args.volume, tags=args.tag, clear_tags=args.clear_tags
     )
-    print(f"已更新元数据：{entry.get('name') or track.path.stem}（{track.filename}）")
-    print(f"默认音量：{entry.get('volume', DEFAULT_VOL)}%｜标签：{', '.join(entry.get('tags') or []) or '无'}")
+    message(f"已更新元数据：{entry.get('name') or track.path.stem}（{track.filename}）")
+    message(f"默认音量：{entry.get('volume', DEFAULT_VOL)}%｜标签：{', '.join(entry.get('tags') or []) or '无'}", detail=True)
     return 0
 
 
@@ -172,10 +165,10 @@ def cmd_rm(args: argparse.Namespace) -> int:
         track.path.unlink()  # 软链接只删链接本身，不动原文件
     removed_meta = remove_track_metadata(args.dir, track.filename)
     if args.delete:
-        print(f"已从音库删除：{track.name}（{track.filename}）")
+        message(f"已从音库删除：{track.name}（{track.filename}）")
     else:
         status = "已清除自定义元数据" if removed_meta else "该音轨没有自定义元数据"
-        print(f"{status}：{track.name}。如需同时删除文件/软链接，请加 `--delete`。")
+        message(f"{status}：{track.name}。如需同时删除文件/软链接，请加 `--delete`。")
     return 0
 
 
@@ -202,50 +195,18 @@ def cmd_mix(args: argparse.Namespace) -> int:
 def cmd_interactive(lib_dir: Path, *, normalize: bool) -> int:
     tracks, meta = scan_library(lib_dir)
     last_played = meta["last_played"]
-    if not tracks or not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not tracks or not sys.stdin.isatty() or not supports_panel():
         print_library(tracks, lib_dir, last_played)
         return 0
-    chosen = pick_tracks(tracks, lib_dir, last_played)
-    if not chosen:
-        return 0
-    layers = [LayerConfig(track, track.volume) for track in chosen]
-    return run_session(layers, tracks, lib_dir, None, mix_mode=len(layers) > 1, normalize=normalize)
+    return run_session(
+        [], tracks, lib_dir, None, mix_mode=False, normalize=normalize,
+        cursor=preferred_track(tracks, last_played).index - 1,
+    )
 
 
 def cmd_dir(args: argparse.Namespace) -> int:
     print(args.dir)
     return 0
-
-
-class _DownloadProgress:
-    """终端里的单行下载进度；非 TTY 不输出中间状态。"""
-
-    def __init__(self, prefix: str = "  "):
-        self.prefix = prefix
-        self.tty = sys.stdout.isatty()
-        self.last = 0.0
-        self.drew = False
-
-    def __call__(self, done: int, total: int | None) -> None:
-        if not self.tty:
-            return
-        now = time.monotonic()
-        if total is not None and done < total and now - self.last < 0.15:
-            return
-        self.last = now
-        self.drew = True
-        if total:
-            text = f"{self.prefix}下载中 {done / 1048576:.1f} / {total / 1048576:.1f} MB（{done * 100 // total}%）"
-        else:
-            text = f"{self.prefix}下载中 {done / 1048576:.1f} MB"
-        sys.stdout.write("\r\x1b[2K" + text)
-        sys.stdout.flush()
-
-    def finish(self) -> None:
-        if self.drew:
-            sys.stdout.write("\r\x1b[2K")
-            sys.stdout.flush()
-            self.drew = False
 
 
 def _existing_bilibili_track(
@@ -273,17 +234,7 @@ def cmd_bili_search(args: argparse.Namespace) -> int:
     if args.limit < 1 or args.page < 1:
         raise ValueError("--limit 和 --page 必须大于 0")
     videos = search_videos(keyword, limit=args.limit, page=args.page, cookies=load_cookies())
-    if not videos:
-        print(f"Bilibili 上没有找到「{keyword}」相关的视频。")
-        return 0
-    print(f"Bilibili 搜索「{keyword}」（第 {args.page} 页，显示 {len(videos)} 条）：")
-    print(f"{'#':>2}  {pad_display('BV号', 14)}  {right_pad('时长', 8)}  {pad_display('UP主', 16)}  标题")
-    for index, video in enumerate(videos, 1):
-        print(
-            f"{index:>2}  {pad_display(video.bvid, 14)}  {right_pad(format_duration(video.duration), 8)}  "
-            f"{pad_display(truncate_display(video.author, 16), 16)}  {video.title}"
-        )
-    print("\n用 `wnoise bili add <BV号、链接或关键词>` 下载音频并加入音库。")
+    print_search(keyword, args.page, videos)
     return 0
 
 
@@ -320,9 +271,9 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 tracks, meta, video.bvid, page.cid, single_page=not multi_part
             )
             if existing is not None and not args.force:
-                print(f"{prefix}已在音库中，跳过：{existing.name}（{video.bvid}）")
+                message(f"{prefix}已在音库中，跳过：{existing.name}（{video.bvid}）")
                 continue
-            print(
+            message(
                 f"{prefix}{video.title}（{video.bvid}，"
                 f"{format_duration(page.duration or video.duration)}，UP：{video.author}）"
             )
@@ -339,10 +290,12 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 dest = lib_dir / f"{stem}{stream.extension}"
                 if (dest.exists() or dest.is_symlink()) and not args.force:
                     raise BilibiliError(f"音库里已存在同名文件：{dest.name}（如需覆盖请加 --force）")
-            progress = _DownloadProgress()
-            size = download_audio(stream, dest, progress=progress)
-            progress.finish()
-            print(f"  已下载 {size / 1048576:.1f} MB -> {dest.name}")
+            progress = DownloadProgress()
+            try:
+                size = download_audio(stream, dest, progress=progress)
+            finally:
+                progress.finish()
+            message(f"  已下载 {size / 1048576:.1f} MB -> {dest.name}", detail=True)
             _, probed = probe_audio(dest)
             duration = probed if probed is not None else (page.duration or video.duration)
             auto_tags: tuple[str, ...] = ()
@@ -362,14 +315,14 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
             )
             added += 1
             display_name = entry.get("name") or dest.stem
-            print(f"已加入音库：{display_name} -> {dest}")
-            print(
+            message(f"已加入音库：{display_name} -> {dest}")
+            message(
                 f"时长：{format_duration(entry.get('duration'))}｜默认音量：{entry.get('volume', DEFAULT_VOL)}%｜"
-                f"标签：{' · '.join(entry.get('tags') or []) or '无'}"
+                f"标签：{' · '.join(entry.get('tags') or []) or '无'}", detail=True,
             )
         except (BilibiliError, OSError) as error:
             failures += 1
-            print(f"{prefix}下载失败：{error}", file=sys.stderr)
+            message(f"{prefix}下载失败：{error}", error=True)
         if len(candidates) > 1 and index < len(candidates):
             time.sleep(0.4)
     if failures == len(candidates):
@@ -388,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"指定音库目录（默认：{default_dir}，也可用环境变量 WHITENOISE_DIR）",
     )
     root_common.add_argument("--no-normalize", action="store_true", help=normalize_help)
-    root_common.add_argument("--no-color", action="store_true", help="关闭彩色与装饰输出")
+    root_common.add_argument("--no-color", action="store_true", help="关闭颜色，保留键盘交互")
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--dir",
@@ -402,12 +355,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
 
-    parser = argparse.ArgumentParser(
+    parser = CommandParser(
         prog="wnoise",
+        epilog=(
+            "常用命令\n"
+            "  wnoise                    打开音库，按 / 搜索\n"
+            "  wnoise play 雨声 -t 30m   播放半小时后淡出\n"
+            "  wnoise mix 1:70 2:40      叠加两层声音"
+        ),
         description="自动无缝循环播放白噪音的轻量 CLI 工具，支持随时添加音频、混音叠层与定时淡出。",
         parents=[root_common],
     )
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", title="命令", metavar="命令")
 
     p_ls = sub.add_parser("ls", aliases=["list"], parents=[sub_common], help="列出音库里的所有白噪音")
     p_ls.set_defaults(func=cmd_ls)
@@ -478,11 +437,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # argparse 在解析 --help 时直接退出，需要提前确定帮助页配色。
+    argv = sys.argv[1:] if argv is None else argv
+    set_color_mode(False if "--no-color" in argv else None)
+    configure()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.no_color:
-            set_color_mode(False)
         args.dir = Path(args.dir).expanduser().resolve()
         if args.command is None:
             return cmd_interactive(args.dir, normalize=not args.no_normalize)
@@ -491,8 +452,9 @@ def main(argv: list[str] | None = None) -> int:
         print(file=sys.stderr)
         return 130
     except (LibraryError, PlaybackError, BilibiliError, OSError) as error:
-        print(error, file=sys.stderr)
+        for line in str(error).splitlines():
+            message(line, error=True)
         return 1
     except ValueError as e:
-        print(f"参数错误：{e}", file=sys.stderr)
+        message(f"参数错误：{e}", error=True)
         return 2
