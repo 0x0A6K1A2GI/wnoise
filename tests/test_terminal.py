@@ -1,13 +1,17 @@
+import io
 import re
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from wnoise.library import Track
 from wnoise.terminal import (
     PickerState,
     PlaybackView,
     display_width,
+    reflowed_rows,
     render_picker,
     set_color_mode,
     truncate_display,
@@ -167,6 +171,55 @@ class TextHelperTests(unittest.TestCase):
     def test_truncate_respects_wide_characters(self):
         self.assertEqual(truncate_display("雪夜", 4), "雪夜")
         self.assertEqual(truncate_display("雪夜风", 4), "雪…")
+
+    def test_reflowed_rows_counts_soft_wrapped_and_styled_lines(self):
+        self.assertEqual(reflowed_rows(["x" * 10, "abc", ""], 5), 4)
+        self.assertEqual(reflowed_rows(["\x1b[1m" + "x" * 10 + "\x1b[0m"], 6), 2)
+        self.assertEqual(reflowed_rows(["雪" * 3], 6), 1)
+        self.assertEqual(reflowed_rows(["雪" * 4], 6), 2)
+
+
+class ResizeRedrawTests(unittest.TestCase):
+    def make_layer(self, name, volume=80):
+        track = Track(1, "a.wav", Path("/tmp/a.wav"), name, 0, 60, volume)
+        return SimpleNamespace(track=track, base_volume=volume, paused=False, muted=False, fade_scale=1.0)
+
+    def test_narrowing_clears_reflowed_rows_before_redrawing(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            sizes = iter([(120, 40), (80, 40)])
+            with patch("wnoise.terminal.terminal_size", side_effect=lambda: next(sizes)), \
+                    patch("wnoise.terminal._draw_block") as draw, \
+                    patch("wnoise.terminal._clear_block") as clear, \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                first_lines = list(view._last_lines)
+                view.draw(elapsed=1, remaining=None, selected=0)
+            expected = reflowed_rows(first_lines, 80)
+            self.assertGreater(expected, len(first_lines))
+            clear.assert_called_once()
+            self.assertEqual(clear.call_args.args[1], expected)
+            self.assertEqual(draw.call_args_list[-1].args[2], 0)
+            self.assertEqual(view.drawn, 3)
+        finally:
+            set_color_mode(None)
+
+    def test_widening_redraws_in_place(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            sizes = iter([(80, 40), (120, 40)])
+            with patch("wnoise.terminal.terminal_size", side_effect=lambda: next(sizes)), \
+                    patch("wnoise.terminal._draw_block") as draw, \
+                    patch("wnoise.terminal._clear_block") as clear, \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                view.draw(elapsed=1, remaining=None, selected=0)
+            clear.assert_not_called()
+            self.assertEqual(draw.call_args_list[-1].args[2], 3)
+        finally:
+            set_color_mode(None)
 
 
 if __name__ == "__main__":

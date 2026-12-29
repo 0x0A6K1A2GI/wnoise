@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import select
 import shutil
 import sys
@@ -485,6 +486,15 @@ def render_picker(
     return _library_frame(tracks, lib_dir, last_played, width, height, state=state)
 
 
+SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def reflowed_rows(lines: Sequence[str], cols: int) -> int:
+    """终端变窄后旧内容被软换行占用的物理行数（用于修正光标位置）。"""
+    cols = max(1, cols)
+    return sum(max(1, (display_width(SGR_RE.sub("", line)) + cols - 1) // cols) for line in lines)
+
+
 def _draw_block(out: Any, lines: list[str], previous: int) -> None:
     if previous:
         out.write(f"\x1b[{previous}A")
@@ -528,12 +538,21 @@ def pick_tracks(
         with TerminalInput() as term:
             dirty = True
             last_size: tuple[int, int] | None = None
+            last_lines: list[str] = []
+            last_cols = 0
             while True:
                 size = terminal_size()
                 if dirty or size != last_size:
                     lines = render_picker(tracks, lib_dir, last_played, state, *size)
-                    _draw_block(out, lines, drawn)
+                    if last_lines and size[0] < last_cols:
+                        # 窗口变窄时终端会重排旧行，按重排后的实际行数清掉再重画。
+                        _clear_block(out, reflowed_rows(last_lines, size[0]))
+                        _draw_block(out, lines, 0)
+                    else:
+                        _draw_block(out, lines, drawn)
                     drawn = len(lines)
+                    last_lines = lines
+                    last_cols = size[0]
                     last_size = size
                     dirty = False
                 key = term.read_key(0.25)
@@ -577,6 +596,8 @@ class PlaybackView:
         self.mix_mode = mix_mode
         self.backend = backend
         self.drawn = 0
+        self._last_lines: list[str] = []
+        self._last_cols = 0
 
     def _volume_segments(self, layer: LayerControls, bar_width: int) -> list[Segment]:
         filled = int(round(clamp_vol(layer.base_volume) / MAX_VOL * bar_width))
@@ -658,15 +679,25 @@ class PlaybackView:
         return lines
 
     def draw(self, *, elapsed: float, remaining: float | None, selected: int) -> None:
-        width = max(1, terminal_size()[0] - 1)
+        cols = terminal_size()[0]
+        width = max(1, cols - 1)
         lines = self.render(elapsed=elapsed, remaining=remaining, selected=selected, width=width)
-        _draw_block(sys.stdout, lines, self.drawn)
+        if self._last_lines and cols < self._last_cols:
+            # 窗口变窄时旧状态行会被软换行成更多物理行，按实际行数清掉再重画。
+            _clear_block(sys.stdout, reflowed_rows(self._last_lines, cols))
+            _draw_block(sys.stdout, lines, 0)
+        else:
+            _draw_block(sys.stdout, lines, self.drawn)
         self.drawn = len(lines)
+        self._last_lines = list(lines)
+        self._last_cols = cols
 
     def close(self) -> None:
         out = sys.stdout
         _clear_block(out, self.drawn)
         self.drawn = 0
+        self._last_lines = []
+        self._last_cols = 0
 
 
 # ---------------------------------------------------------------------------
