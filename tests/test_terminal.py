@@ -106,6 +106,22 @@ class ViewTests(unittest.TestCase):
                         self.assertIn(fragment, text)
                     self.assertEqual("\x1b" in "".join(lines), styled)
 
+    def test_spectrum_reuses_progress_row_and_tracks_audible_layers(self):
+        view = View(80, 24)
+        plain = view.player(self.single)
+        self.single.spectrum = self.mix.spectrum = bytes([0, 255] * 20)
+        animated = view.player(self.single)
+        self.assertEqual(len(plain), len(animated))
+        bar = SGR_RE.sub("", next(line for line in animated if "●" in line))
+        original = SGR_RE.sub("", next(line for line in plain if "●" in line))
+        self.assertEqual(bar.index("●"), original.index("●"))
+        self.assertIn("█", bar)
+        self.single.layer.muted = True
+        self.assertNotIn("█", "".join(view.player(self.single)))
+        self.assertIn("█", "".join(view.player(self.mix)))
+        self.mix.show_spectrum = False
+        self.assertNotIn("█", "".join(view.player(self.mix)))
+
     def test_loop_position_and_playback_states(self):
         layer = self.single.layer
         layer.muted = layer.paused = True

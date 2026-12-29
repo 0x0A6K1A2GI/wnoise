@@ -2,6 +2,12 @@ PKG_CONFIG ?= pkg-config
 FFMPEG_LIBS = libavformat libavcodec libavutil libswresample
 CFLAGS ?= -O2
 
+# 可选频谱只依赖 CAVA 的核心库，未安装时仍可编译原生播放器。
+ifneq ($(shell $(PKG_CONFIG) --exists libcava && echo yes),)
+CAVA_CFLAGS = -DHAVE_CAVA $(shell $(PKG_CONFIG) --cflags libcava)
+CAVA_LIBS = $(shell $(PKG_CONFIG) --libs libcava)
+endif
+
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 AUDIO_SRC = native/output_coreaudio.c
@@ -18,8 +24,8 @@ endif
 .PHONY: c-player
 c-player: build/wnoise-player
 
-build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC)
+build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) -std=c11 -Wall -Wextra \
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) $(CAVA_CFLAGS) -std=c11 -Wall -Wextra \
 		$$($(PKG_CONFIG) --cflags $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(filter %.c,$^) \
-		$(LDFLAGS) $$($(PKG_CONFIG) --libs $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(AUDIO_LDFLAGS) -o $@
+		$(LDFLAGS) $$($(PKG_CONFIG) --libs $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(CAVA_LIBS) $(AUDIO_LDFLAGS) -o $@

@@ -24,6 +24,14 @@ class Playback:
     elapsed: float
     track_elapsed: float
     remaining: float | None
+    spectrum: bytes = b""
+    show_spectrum: bool = True
+
+    @property
+    def visualizing(self) -> bool:
+        return bool(self.spectrum) and self.show_spectrum and any(
+            not layer.paused and layer.effective_volume() > 0 for layer in self.layers
+        )
 
     @property
     def layer(self) -> LayerControls:
@@ -77,6 +85,25 @@ def gauge(value: float, width: int, *, volume: bool = False) -> list[Segment]:
         ("━" * max(0, filled - mark - 1), S.warm),
         ("─" * (width - max(filled, mark + 1)), S.border),
     ]
+
+
+def spectrum_bar(bands: bytes, width: int, progress: float | None = None) -> str:
+    """把低频到高频铺满一行。已播部分着色，单色终端仍能靠圆点读出位置。"""
+    bars = "▁▂▃▄▅▆▇█"
+    # 柱间留一格，避免相近高度的频带连成一整块。
+    columns = (width + 1) // 2
+    levels = []
+    for col in range(columns):
+        # 窄屏合并相邻频带时保留峰值，避免漏掉细窄的频率峰。
+        start = col * len(bands) // columns
+        end = (col + 1) * len(bands) // columns
+        level = max(bands[start:max(start + 1, end)])
+        levels.append(bars[round(7 * (level / 255) ** 0.8)])
+    text = " ".join(levels).ljust(width)
+    if progress is None:
+        return S.accent(text)
+    cursor = min(width - 1, round(progress * width))
+    return S.accent(text[:cursor]) + S.strong("●") + S.border(text[cursor + 1:])
 
 
 def _volume(layer: LayerControls, width: int) -> list[Segment]:
@@ -257,7 +284,7 @@ class View:
                 foot.insert(0, time_line)
             if roomy:
                 head.append(S.border("─" * w))
-                foot.insert(0, S.border("─" * w))
+                foot.insert(0, spectrum_bar(p.spectrum, w) if p.visualizing else S.border("─" * w))
             room = max(1, h - len(head) - len(foot))
             start = max(0, min(p.selected - room // 2, len(p.layers) - room))
             bar = 0 if self.tiny else min(28, w // 3)
@@ -280,8 +307,11 @@ class View:
                 if track.tags:
                     body.append(self.line(" · ".join(track.tags), S.muted))
                 body.append("")
-            if track.duration and h - len(head + body + foot) >= 3:
-                body.append(compose(gauge(progress / duration, w), w)[0])
+            if h - len(head + body + foot) >= 3:
+                if p.visualizing:
+                    body.append(spectrum_bar(p.spectrum, w, progress / duration if track.duration else None))
+                elif track.duration:
+                    body.append(compose(gauge(progress / duration, w), w)[0])
             if h >= 3:
                 body.append(time_line)
             if h >= 2:
@@ -320,6 +350,8 @@ class View:
                 controls = [] if p.basic else [
                     ("空格 / p", "暂停或继续"), ("↑↓ / + -", "音量 ±5%"), ("m", "静音"),
                 ]
+                if p.spectrum:
+                    controls.append(("v", "隐藏频谱" if p.show_spectrum else "显示频谱"))
                 switch = [("←→ / 1–9", "切换调节层")] if p.mix else [
                     ("←→ / b n", "上一首 / 下一首"), ("1–9", "切换音轨"),
                 ]

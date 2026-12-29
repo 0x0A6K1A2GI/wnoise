@@ -25,6 +25,39 @@
 #define BLOCK_NS 10000000L
 #define CONTROL_PROTOCOL 2
 
+#ifdef HAVE_CAVA
+#include <cavacore.h>
+
+#define BANDS 40
+#define SPECTRUM_SAMPLES (5 * AUDIO_BLOCK_FRAMES * CHANNELS)
+
+// 一个播放器进程只有一条混音输出。攒满 50 ms 再分析，不改变音频块大小。
+static struct cava_plan *spectrum;
+static int spectrum_fd;
+
+static void send_spectrum(const float *mix)
+{
+    static double samples[SPECTRUM_SAMPLES];
+    static int used;
+    for (int i = 0; i < AUDIO_BLOCK_FRAMES * CHANNELS; i++)
+        samples[used++] = mix[i] * 32768.0;  // CAVA 输入采用 16 位 PCM 幅度，混音缓冲是归一化浮点数。
+    if (used < SPECTRUM_SAMPLES)
+        return;
+    double levels[BANDS * CHANNELS];
+    cava_execute(samples, used, levels, spectrum);
+    used = 0;
+
+    // 分别分析左右声道再合并，避免反相声道抵消。每个频带用一个字节。
+    unsigned char bars[BANDS];
+    for (int i = 0; i < BANDS; i++) {
+        double level = (levels[i] + levels[i + BANDS]) * 0.5;
+        bars[i] = level >= 1 ? 255 : level > 0 ? (unsigned char)(level * 255) : 0;
+    }
+    // 独立的数据报通道。界面来不及读取时直接丢帧，绝不阻塞声音或控制回复。
+    send(spectrum_fd, bars, sizeof(bars), MSG_DONTWAIT);
+}
+#endif
+
 typedef struct {
     Decoder *decoder;
     float gain;
@@ -198,6 +231,10 @@ static int playback(int control, Layer *layers, size_t count, Output *output, in
             continue;
         }
         timeout = 0;
+#ifdef HAVE_CAVA
+        if (spectrum)
+            send_spectrum(mix);
+#endif
         if (output) {
             char error[256];
             if (output_write(output, mix, sizeof(mix), error, sizeof(error)) < 0) {
@@ -278,12 +315,23 @@ int main(int argc, char **argv)
             goto cleanup;
         }
     }
+#ifdef HAVE_CAVA
+    const char *meter = getenv("WNOISE_SPECTRUM_FD");
+    if (meter) {
+        spectrum_fd = atoi(meter);
+        spectrum = cava_init(BANDS, SAMPLE_RATE, CHANNELS, 1, 0.45, 50, 12000);
+    }
+#endif
     int ready_sent = !use_output;
     if (ready_sent && reply(control, "ok") != 0)
         goto cleanup;
     status = playback(control, layers, count, output, pcm, ready_sent);
 
 cleanup:
+#ifdef HAVE_CAVA
+    if (spectrum)
+        cava_destroy(spectrum);
+#endif
     output_close(output);
     for (size_t i = 0; i < count; i++)
         decoder_close(layers[i].decoder);

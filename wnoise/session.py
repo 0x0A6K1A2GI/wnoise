@@ -39,6 +39,8 @@ def open_playback(
     configs: Sequence[LayerConfig],
     gains: Sequence[float],
     warn: Callable[[str], None],
+    *,
+    spectrum: bool,
 ) -> Iterator[tuple[Sequence[LayerControls], str, Callable[[], bool]]]:
     """启动播放后端并在会话结束时清理播放器进程。"""
     native = selected_native_player()
@@ -53,7 +55,7 @@ def open_playback(
         with ExitStack() as cleanup:
             cleanup.callback(native.stop)
             try:
-                native.start(native_layers, gains)
+                native.start(native_layers, gains, spectrum=spectrum)
             except (PlaybackError, OSError) as error:
                 warn(f"切换备用播放器（{error}）")
             else:
@@ -140,11 +142,14 @@ class Session:
         self.start([gain or 0.0 for gain in gains])
 
     def open(self, configs: list[LayerConfig], gains: list[float], mix: bool) -> Playback:
-        layers, backend, alive = self.audio.enter_context(open_playback(configs, gains, self.warn))
+        layers, backend, alive = self.audio.enter_context(
+            open_playback(configs, gains, self.warn, spectrum=self.panel is not None)
+        )
         self.alive = alive
         elapsed = self.player.elapsed if self.player else 0.0
         remaining = self.timer if self.deadline is None else max(0.0, self.deadline - time.monotonic())
-        return Playback(layers, backend, mix, 0, elapsed, 0.0, remaining)
+        show_spectrum = self.player.show_spectrum if self.player else True
+        return Playback(layers, backend, mix, 0, elapsed, 0.0, remaining, show_spectrum=show_spectrum)
 
     def start(self, gains: list[float]) -> None:
         old = self.player
@@ -279,6 +284,10 @@ class Session:
         cols, rows = terminal_size()
         view = View(cols, rows)
         p = self.player
+        if p and isinstance(p.layer, NativeLayer):
+            frame = p.layer.native_player.read_spectrum()
+            if frame:
+                p.spectrum = frame
         message = self.notice
         if self.pending:
             index = next((i for i, task in enumerate(self.pending) if not task.done()), len(self.pending) - 1)
@@ -345,6 +354,8 @@ class Session:
             p.layer.nudge_volume(5 if key in ("+", "=", "UP") else -5)
         elif key == "m" and not p.basic:
             p.layer.toggle_mute()
+        elif key == "v" and p.spectrum:
+            p.show_spectrum = not p.show_spectrum
         elif key == "t":
             self.deadline = (self.deadline or time.monotonic()) + TIMER_EXTENSION_SECONDS
             self.fade_window = FADE_SECONDS
@@ -403,7 +414,9 @@ def run_session(
             if session.exit_reason:
                 break
             session.draw()
-            key = term.read_key(0.05 if session.pending else 0.25)
+            # 仅播放页有动态频谱时提高刷新率，其余界面保留低频轮询。
+            animate = not session.browsing and not session.overlay and session.player and session.player.visualizing
+            key = term.read_key(0.05 if session.pending or animate else 0.25)
             if key and session.panel:
                 session.handle_key(key)
 

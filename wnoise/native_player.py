@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 from .library import Track
@@ -22,21 +23,42 @@ class NativePlayer:
         self.output = output
         self.process: subprocess.Popen[bytes] | None = None
         self.control: socket.socket | None = None
+        self.meter: socket.socket | None = None
 
-    def start(self, layers: Sequence[NativeLayer], gains: Sequence[float]) -> None:
+    def start(self, layers: Sequence[NativeLayer], gains: Sequence[float], *, spectrum: bool = False) -> None:
         self.control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        with child:
+        with child, ExitStack() as cleanup:
             fd = child.fileno()
+            env = audio_process_env()
+            env.pop("WNOISE_SPECTRUM_FD", None)
+            passed = [fd]
+            if spectrum:
+                self.meter, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+                cleanup.enter_context(writer)
+                self.meter.setblocking(False)
+                passed.append(writer.fileno())
+                env["WNOISE_SPECTRUM_FD"] = str(writer.fileno())
             command = [self.executable, str(fd), self.output]
             for layer, gain in zip(layers, gains):
                 layer.gain_db = gain
                 command.extend([layer.gain_argument(), str(layer.track.path)])
             self.process = subprocess.Popen(
-                command, pass_fds=(fd,), stdin=subprocess.DEVNULL, env=audio_process_env(),
+                command, pass_fds=passed, stdin=subprocess.DEVNULL, env=env,
             )
         self.control.settimeout(8)
         self._expect_ready()
         self.control.settimeout(0.25)
+
+    def read_spectrum(self) -> bytes | None:
+        """只取最新一帧。旧版或未编译 CAVA 的播放器不会发送数据。"""
+        latest = None
+        if self.meter:
+            try:
+                while frame := self.meter.recv(256):
+                    latest = frame
+            except BlockingIOError:
+                pass
+        return latest
 
     def _recv_exact(self, size: int) -> bytes:
         assert self.control is not None
@@ -89,6 +111,9 @@ class NativePlayer:
         return self.process is not None and self.process.poll() is None
 
     def stop(self) -> None:
+        if self.meter is not None:
+            self.meter.close()
+            self.meter = None
         if self.control is not None:
             self.control.close()  # 关闭控制连接也会让子进程退出。
             self.control = None
