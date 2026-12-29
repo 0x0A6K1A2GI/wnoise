@@ -248,15 +248,22 @@ class _DownloadProgress:
             self.drew = False
 
 
-def _existing_bilibili_track(tracks: list[Track], meta: dict, bvid: str) -> Track | None:
+def _existing_bilibili_track(
+    tracks: list[Track], meta: dict, bvid: str, cid: int, *, single_page: bool
+) -> Track | None:
     entries = meta.get("tracks") or {}
+    legacy: Track | None = None
     for track in tracks:
-        if f"[{bvid}]" in track.filename:
-            return track
         entry = entries.get(track.filename) or {}
         if entry.get("bvid") == bvid:
-            return track
-    return None
+            if entry.get("cid") == cid:
+                return track
+            # 兼容此前只记录 bvid、未记录 cid 的旧条目；仅在单 P 视频下可确定对应关系。
+            if single_page and "cid" not in entry and legacy is None:
+                legacy = track
+        elif single_page and not entry and f"[{bvid}]" in track.filename and legacy is None:
+            legacy = track
+    return legacy
 
 
 def cmd_bili_search(args: argparse.Namespace) -> int:
@@ -308,7 +315,10 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
             if args.part > len(pages):
                 raise BilibiliError(f"「{video.title}」只有 {len(pages)} 个分P，无法下载第 {args.part} P。")
             page = pages[args.part - 1]
-            existing = _existing_bilibili_track(tracks, meta, video.bvid)
+            multi_part = len(pages) > 1
+            existing = _existing_bilibili_track(
+                tracks, meta, video.bvid, page.cid, single_page=not multi_part
+            )
             if existing is not None and not args.force:
                 print(f"{prefix}已在音库中，跳过：{existing.name}（{video.bvid}）")
                 continue
@@ -317,9 +327,13 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 f"{format_duration(page.duration or video.duration)}，UP：{video.author}）"
             )
             stream = get_audio_stream(video.bvid, page.cid, cookies=cookies)
-            dest = existing.path if existing is not None else lib_dir / f"{safe_stem(video.title, video.bvid)}{stream.extension}"
+            if existing is not None:
+                dest = existing.path
+            else:
+                stem = safe_stem(video.title, video.bvid, part=args.part if multi_part else None)
+                dest = lib_dir / f"{stem}{stream.extension}"
             progress = _DownloadProgress()
-            size = download_audio(stream, dest, progress=progress, cookies=cookies)
+            size = download_audio(stream, dest, progress=progress)
             progress.finish()
             print(f"  已下载 {size / 1048576:.1f} MB -> {dest.name}")
             _, probed = probe_audio(dest)
@@ -337,7 +351,7 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 volume=args.volume,
                 tags=tags or None,
                 duration=duration,
-                extra={"bvid": video.bvid, "source": "bilibili"},
+                extra={"bvid": video.bvid, "cid": page.cid, "source": "bilibili"},
             )
             added += 1
             display_name = entry.get("name") or dest.stem

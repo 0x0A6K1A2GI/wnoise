@@ -1,4 +1,4 @@
-"""Bilibili 白噪音搜索与音频下载（直接调用 B 站 Web API，可选复用 Firefox 登录态）。"""
+"""Bilibili 白噪音搜索与音频下载（直接调用 B 站 Web API；默认匿名，显式开启后复用 Firefox 登录态）。"""
 
 from __future__ import annotations
 
@@ -116,21 +116,29 @@ def parse_video_target(target: str) -> dict[str, Any] | None:
     return None
 
 
-def safe_stem(title: str, bvid: str, *, max_bytes: int = 200) -> str:
+def safe_stem(title: str, bvid: str, *, part: int | None = None, max_bytes: int = 200) -> str:
     """生成音库文件名主体：清理非法字符并按 UTF-8 字节数截断，结尾附 [BV号]。"""
     base = re.sub(r'[\x00-\x1f/\\:*?"<>|]', " ", title)
     base = re.sub(r"\s+", " ", base).strip(" .")
-    suffix = f" [{bvid}]"
+    suffix = f" P{part} [{bvid}]" if part else f" [{bvid}]"
     budget = max(1, max_bytes - len(suffix.encode("utf-8")))
     encoded = base.encode("utf-8")
     if len(encoded) > budget:
         base = encoded[:budget].decode("utf-8", "ignore").rstrip(" .")
-    return f"{base}{suffix}" if base else bvid
+    if not base:
+        return f"P{part} [{bvid}]" if part else bvid
+    return f"{base}{suffix}"
 
 
 def load_cookies() -> dict[str, str]:
-    """只读本机 Firefox 的 bilibili.com 登录 cookie（拷贝到临时目录查询）；找不到时返回空字典。"""
+    """读取本机 Firefox 的 bilibili.com 登录 cookie（临时拷贝读取，不落盘）。
+
+    默认匿名：只有设置 WHITENOISE_COOKIES=1，或用 WHITENOISE_COOKIES_DB 指定
+    cookies.sqlite 路径时才会读取。返回的 cookie 只发送给 Bilibili API 域名。
+    """
     override = os.environ.get("WHITENOISE_COOKIES_DB") or os.environ.get("BILI_COOKIES_DB")
+    if not override and os.environ.get("WHITENOISE_COOKIES") != "1":
+        return {}
     patterns = [os.path.expanduser(override)] if override else [os.path.expanduser(p) for p in COOKIE_GLOBS]
     paths: list[str] = []
     for pattern in patterns:
@@ -164,21 +172,43 @@ def load_cookies() -> dict[str, str]:
     return {}
 
 
-def _headers(cookies: dict[str, str] | None, *, accept: str | None = "application/json, text/plain, */*") -> dict[str, str]:
+API_COOKIE_DOMAINS = ("bilibili.com",)
+
+
+def _cookie_domain_allowed(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in API_COOKIE_DOMAINS)
+
+
+def _headers(url: str, cookies: dict[str, str] | None, *, accept: str | None = "application/json, text/plain, */*") -> dict[str, str]:
     headers = {"User-Agent": USER_AGENT, "Referer": "https://www.bilibili.com/"}
     if accept:
         headers["Accept"] = accept
-    if cookies:
+    if cookies and _cookie_domain_allowed(url):
         headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
     return headers
+
+
+class _CookieSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not _cookie_domain_allowed(newurl):
+            redirected.remove_header("Cookie")
+        return redirected
+
+
+_API_OPENER = urllib.request.build_opener(_CookieSafeRedirectHandler())
 
 
 def _get_json(url: str, params: dict[str, Any] | None = None, *, cookies: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
-    request = urllib.request.Request(url, headers=_headers(cookies))
+    request = urllib.request.Request(url, headers=_headers(url, cookies))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _API_OPENER.open(request, timeout=timeout) as response:
             raw = response.read()
     except urllib.error.HTTPError as error:
         if error.code == 412:
@@ -316,16 +346,18 @@ def download_audio(
     dest: Path,
     *,
     progress: Callable[[int, int | None], None] | None = None,
-    cookies: dict[str, str] | None = None,
 ) -> int:
-    """下载音频到 dest（先写 .part，支持断点续传与备用地址），返回文件字节数。"""
+    """下载音频到 dest（先写 .part，支持断点续传与备用地址），返回文件字节数。
+
+    下载请求默认匿名，不携带任何登录 cookie。
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     errors: list[str] = []
     for url in (stream.url, *stream.backup_urls):
         try:
-            _download_from(url, part, progress=progress, cookies=cookies)
+            _download_from(url, part, progress=progress)
         except (BilibiliError, OSError, urllib.error.URLError) as error:
             errors.append(str(error))
             continue
@@ -338,43 +370,78 @@ def download_audio(
     raise BilibiliError(f"音频下载失败：{detail}")
 
 
+def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
+    """解析 Content-Range，返回 (起始字节, 完整长度)；缺失或非法部分为 None。"""
+    if not value:
+        return None, None
+    unit, _, spec = value.strip().partition(" ")
+    if unit.lower() != "bytes" or not spec.strip():
+        return None, None
+    spec = spec.strip()
+    if spec.startswith("*/"):
+        total_text = spec[2:].strip()
+        return None, int(total_text) if total_text.isdigit() else None
+    range_part, _, total_part = spec.partition("/")
+    start_text, sep, _ = range_part.partition("-")
+    total = int(total_part.strip()) if total_part.strip().isdigit() else None
+    start = int(start_text) if sep and start_text.isdigit() else None
+    return start, total
+
+
 def _download_from(
-    url: str, part: Path, *, progress: Callable[[int, int | None], None] | None, cookies: dict[str, str] | None
+    url: str, part: Path, *, progress: Callable[[int, int | None], None] | None
 ) -> None:
     existing = part.stat().st_size if part.exists() else 0
-    headers = _headers(cookies, accept=None)
-    if existing:
-        headers["Range"] = f"bytes={existing}-"
-    request = urllib.request.Request(url, headers=headers)
-    try:
-        response = urllib.request.urlopen(request, timeout=30)
-    except urllib.error.HTTPError as error:
-        if error.code == 416 and existing:
-            return  # 断点已到文件末尾
-        raise BilibiliError(f"HTTP {error.code}") from error
-    with response:
-        if existing and getattr(response, "status", 200) != 206:
-            existing = 0  # 服务器忽略了 Range，从头下载
-        total: int | None = None
-        content_range = response.headers.get("Content-Range")
-        length = response.headers.get("Content-Length")
-        if content_range and "/" in content_range:
-            tail = content_range.rsplit("/", 1)[1].strip()
-            if tail.isdigit():
-                total = int(tail)
-        elif length and length.isdigit():
-            total = existing + int(length)
-        done = existing
-        if progress:
-            progress(done, total)
-        with open(part, "ab" if existing else "wb") as output:
-            while True:
-                chunk = response.read(DOWNLOAD_CHUNK)
-                if not chunk:
-                    break
-                output.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
-    if total is not None and done < total:
-        raise BilibiliError(f"下载中断（{done}/{total} 字节），已保留进度可重试")
+    for _ in range(2):
+        headers = _headers(url, None, accept=None)
+        if existing:
+            headers["Range"] = f"bytes={existing}-"
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            response = urllib.request.urlopen(request, timeout=30)
+        except urllib.error.HTTPError as error:
+            if error.code == 416 and existing:
+                _, total = _parse_content_range(error.headers.get("Content-Range") if error.headers else None)
+                if total is not None and existing == total:
+                    return  # 本地 .part 已与服务器声明的完整长度一致
+                # 416 不代表 .part 已完整（可能过期或损坏）：丢弃后从头下载。
+                part.unlink(missing_ok=True)
+                existing = 0
+                continue
+            raise BilibiliError(f"HTTP {error.code}") from error
+        with response:
+            status = getattr(response, "status", 200)
+            start, total = _parse_content_range(response.headers.get("Content-Range"))
+            if existing and status == 206 and start != existing:
+                # 服务器返回的区间与本地进度不一致，丢弃 .part 后重新请求。
+                part.unlink(missing_ok=True)
+                existing = 0
+                continue
+            if existing and status != 206:
+                existing = 0  # 服务器忽略了 Range，从头下载完整内容
+                total = None
+            elif not existing and status == 206 and start not in (None, 0):
+                part.unlink(missing_ok=True)
+                raise BilibiliError("服务器返回了不完整的音频范围")
+            length = response.headers.get("Content-Length")
+            if total is None and length and length.isdigit():
+                total = existing + int(length)
+            done = existing
+            if progress:
+                progress(done, total)
+            with open(part, "ab" if existing else "wb") as output:
+                while True:
+                    chunk = response.read(DOWNLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    output.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+        if total is not None and done != total:
+            if done < total:
+                raise BilibiliError(f"下载中断（{done}/{total} 字节），已保留进度可重试")
+            part.unlink(missing_ok=True)
+            raise BilibiliError(f"下载长度异常（{done}/{total} 字节）")
+        return
+    raise BilibiliError("下载未完成")

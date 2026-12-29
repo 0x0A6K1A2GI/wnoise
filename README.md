@@ -53,7 +53,7 @@ wnoise dir                              # 显示音库目录路径
 
 ## Bilibili 白噪音下载
 
-内置爬虫通过 B 站 Web API 搜索视频并下载音质最高的音频（优先 AAC，直接存为 `.m4a`），完成后自动写入音库与元数据：显示名取视频标题，标签取视频自带的 B 站标签（可加 `--tag` 追加），并记录 `bvid` 供去重。
+内置爬虫通过 B 站 Web API 搜索视频并下载音质最高的音频（优先 AAC，直接存为 `.m4a`），完成后自动写入音库与元数据：显示名取视频标题，标签取视频自带的 B 站标签（可加 `--tag` 追加），并记录 `bvid` 与 `cid` 供去重；多 P 视频的文件名会带 `P1`、`P2` 等分 P 后缀。
 
 ```bash
 wnoise bili search "白噪音 雨声" -l 10            # 搜索视频，列出 BV 号、时长、UP 主
@@ -63,8 +63,8 @@ wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下�
 ```
 
 - `add` 支持 BV 号、av 号、视频链接或搜索关键词；`-l/--limit` 为关键词搜索时下载的条数（默认 1），`--page` 翻页，`-p/--part` 选择多 P 视频的分 P
-- 已在音库中的同一 BV 会自动跳过，`--force` 可重新下载；下载先写 `.part` 临时文件，中断后重试支持断点续传
-- 如果本机 Firefox 登录了 bilibili.com，会自动复用登录 cookie（临时拷贝读取，不落盘）以获得更好的音质；未登录也可匿名下载。可用 `WHITENOISE_COOKIES_DB`（或 `BILI_COOKIES_DB`）指定 cookies.sqlite 路径
+- 同一视频的同一分 P（`bvid` + `cid`）已在音库中会自动跳过，`--force` 可重新下载；下载先写 `.part` 临时文件，中断后重试支持断点续传
+- 默认匿名访问；设置 `WHITENOISE_COOKIES=1` 后才会读取本机 Firefox 的 bilibili.com 登录 cookie（临时拷贝读取，不落盘）以获得更好的音质，且 cookie 只会发送给 bilibili.com API 域名，不会发给音频 CDN；也可用 `WHITENOISE_COOKIES_DB`（或 `BILI_COOKIES_DB`）指定 cookies.sqlite 路径
 
 ## 自动响度均衡
 
@@ -106,7 +106,8 @@ C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、�
 - `WHITENOISE_PLAYER`：设为 `mpv` 可跳过 C 后端
 - `WHITENOISE_AO`：C 后端支持 `pulse`（默认）和 `null`（无声测试）。其他值由 `mpv` 的 `--ao` 处理
 - `WHITENOISE_MPRIS`：设为 `0` 时不注册 MPRIS 媒体接口
-- `WHITENOISE_COOKIES_DB`：`wnoise bili` 读取登录 cookie 的 Firefox cookies.sqlite 路径
+- `WHITENOISE_COOKIES`：设为 `1` 时 `wnoise bili` 才会读取本机 Firefox 的登录 cookie（默认匿名）
+- `WHITENOISE_COOKIES_DB`：`wnoise bili` 读取登录 cookie 的 Firefox cookies.sqlite 路径（指定路径即视为开启）
 
 ## 开发
 

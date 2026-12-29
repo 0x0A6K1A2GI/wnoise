@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import unittest
 import urllib.error
 import urllib.request
@@ -69,12 +70,47 @@ class BilibiliHelperTests(unittest.TestCase):
         self.assertTrue(long_stem.endswith(" [BV1hmWw6HEiK]"))
         self.assertLessEqual(len(long_stem.encode("utf-8")), 200)
         self.assertEqual(safe_stem("...", "BV1hmWw6HEiK"), "BV1hmWw6HEiK")
+        self.assertEqual(safe_stem("雨声", "BV1hmWw6HEiK", part=2), "雨声 P2 [BV1hmWw6HEiK]")
+        self.assertEqual(safe_stem("...", "BV1hmWw6HEiK", part=2), "P2 [BV1hmWw6HEiK]")
+        long_part = safe_stem("长" * 200, "BV1hmWw6HEiK", part=2)
+        self.assertTrue(long_part.endswith(" P2 [BV1hmWw6HEiK]"))
+        self.assertLessEqual(len(long_part.encode("utf-8")), 200)
 
     def test_cookie_globs_cover_macos_firefox(self):
         self.assertIn(
             "~/Library/Application Support/Firefox/Profiles/*/cookies.sqlite",
             bilibili.COOKIE_GLOBS,
         )
+
+    def test_headers_send_cookies_only_to_bilibili_api_domains(self):
+        cookies = {"SESSDATA": "secret"}
+        api = bilibili._headers("https://api.bilibili.com/x/web-interface/view", cookies)
+        self.assertEqual(api.get("Cookie"), "SESSDATA=secret")
+        for url in (
+            "https://upos-sz-mirrorcos.bilivideo.com/audio.m4a",
+            "https://bilibili.com.evil.example/audio.m4a",
+            "https://api.bilibili.com.evil.example/x",
+            "http://api.bilibili.com/x",
+        ):
+            with self.subTest(url=url):
+                self.assertNotIn("Cookie", bilibili._headers(url, cookies))
+
+    def test_redirects_away_from_bilibili_drop_cookies(self):
+        handler = bilibili._CookieSafeRedirectHandler()
+        request = urllib.request.Request("https://api.bilibili.com/x", headers={"Cookie": "SESSDATA=secret"})
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {"location": "https://cdn.example/a"}, "https://cdn.example/a"
+        )
+        self.assertNotIn("Cookie", redirected.headers)
+        same_domain = handler.redirect_request(
+            request, None, 302, "Found", {"location": "https://api.bilibili.com/y"}, "https://api.bilibili.com/y"
+        )
+        self.assertEqual(same_domain.headers.get("Cookie"), "SESSDATA=secret")
+
+    def test_load_cookies_requires_explicit_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True), patch("wnoise.bilibili.glob.glob") as glob:
+            self.assertEqual(bilibili.load_cookies(), {})
+        glob.assert_not_called()
 
     def test_choose_audio_stream_prefers_highest_bitrate_aac(self):
         stream = choose_audio_stream({
@@ -172,6 +208,64 @@ class BilibiliDownloadTests(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"0123456789")
         self.assertEqual(captured[0].get_header("Range"), "bytes=5-")
         self.assertEqual(captured[0].get_header("Referer"), "https://www.bilibili.com/")
+        self.assertIsNone(captured[0].get_header("Cookie"))
+
+    def test_download_416_with_matching_total_accepts_complete_part(self):
+        stream = AudioStream("https://cdn/a.m4a", (), 100, "audio/mp4", "mp4a.40.2")
+        captured = []
+
+        def fake_urlopen(request, timeout=0):
+            captured.append(request)
+            raise urllib.error.HTTPError(
+                request.full_url, 416, "Range Not Satisfiable", {"Content-Range": "bytes */10"}, None
+            )
+
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / "a.m4a"
+            (Path(directory) / "a.m4a.part").write_bytes(b"0123456789")
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                size = download_audio(stream, dest)
+            self.assertEqual(size, 10)
+            self.assertEqual(dest.read_bytes(), b"0123456789")
+            self.assertFalse((Path(directory) / "a.m4a.part").exists())
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].get_header("Range"), "bytes=10-")
+
+    def test_download_416_with_stale_part_restarts_from_scratch(self):
+        stream = AudioStream("https://cdn/a.m4a", (), 100, "audio/mp4", "mp4a.40.2")
+        captured = []
+
+        def fake_urlopen(request, timeout=0):
+            captured.append(request)
+            if request.get_header("Range"):
+                raise urllib.error.HTTPError(
+                    request.full_url, 416, "Range Not Satisfiable", {"Content-Range": "bytes */10"}, None
+                )
+            return FakeResponse(b"0123456789", headers={"Content-Length": "10"})
+
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / "a.m4a"
+            (Path(directory) / "a.m4a.part").write_bytes(b"stale")
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                download_audio(stream, dest)
+            self.assertEqual(dest.read_bytes(), b"0123456789")
+        self.assertEqual(len(captured), 2)
+        self.assertIsNone(captured[1].get_header("Range"))
+
+    def test_download_416_without_total_never_promotes_stale_part(self):
+        stream = AudioStream("https://cdn/a.m4a", (), 100, "audio/mp4", "mp4a.40.2")
+
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.HTTPError(request.full_url, 416, "Range Not Satisfiable", {}, None)
+
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / "a.m4a"
+            (Path(directory) / "a.m4a.part").write_bytes(b"stale")
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                with self.assertRaises(BilibiliError):
+                    download_audio(stream, dest)
+            self.assertFalse(dest.exists())
+            self.assertFalse((Path(directory) / "a.m4a.part").exists())
 
     def test_download_audio_uses_backup_url_after_failure(self):
         stream = AudioStream("https://cdn/primary.m4a", ("https://cdn/backup.m4a",), 100, "audio/mp4", "mp4a.40.2")
@@ -228,7 +322,7 @@ class BilibiliCliTests(unittest.TestCase):
         stream = AudioStream("https://cdn/a.m4a", (), 80000, "audio/mp4", "mp4a.40.2")
         pages = [VideoPage(42676784212, 2728, "P1")]
 
-        def fake_download(stream_, dest, *, progress=None, cookies=None):
+        def fake_download(stream_, dest, *, progress=None):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(b"fake-audio")
             return len(b"fake-audio")
@@ -257,8 +351,10 @@ class BilibiliCliTests(unittest.TestCase):
         self.assertEqual(entry["volume"], 70)
         self.assertEqual(entry["tags"], ["自定义", "助眠", "白噪音", "雨声"])
         self.assertEqual(entry["bvid"], "BV1hmWw6HEiK")
+        self.assertEqual(entry["cid"], 42676784212)
         self.assertEqual(entry["source"], "bilibili")
         self.assertEqual(entry["duration"], 2728.0)
+        self.assertNotIn("cookies", download.call_args.kwargs)
         self.assertIn("已加入音库", stdout.getvalue())
 
         # 再次添加同一视频时跳过下载。
@@ -271,6 +367,55 @@ class BilibiliCliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         download_again.assert_not_called()
         self.assertIn("已在音库中，跳过", stdout.getvalue())
+
+    def test_multi_part_video_keeps_each_part(self):
+        video = Video("BV1hmWw6HEiK", "多P白噪音", "UP", 180)
+        pages = [VideoPage(101, 60, "P1"), VideoPage(202, 120, "P2")]
+        stream = AudioStream("https://cdn/a.m4a", (), 80000, "audio/mp4", "mp4a.40.2")
+
+        def fake_download(stream_, dest, *, progress=None):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"audio")
+            return len(b"audio")
+
+        def run(extra_args):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch("wnoise.cli.load_cookies", return_value={}), \
+                    patch("wnoise.cli.get_video", return_value=(video, pages)), \
+                    patch("wnoise.cli.get_audio_stream", return_value=stream) as get_stream, \
+                    patch("wnoise.cli.download_audio", side_effect=fake_download) as download, \
+                    patch("wnoise.cli.get_video_tags", return_value=()), \
+                    patch("wnoise.cli.probe_audio", return_value=(True, 60.0)), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                result = main(["bili", "add", "BV1hmWw6HEiK", "--dir", str(self.lib_dir), *extra_args])
+            return result, stdout.getvalue(), stderr.getvalue(), get_stream, download
+
+        result, _, err, get_stream, download = run(["--part", "1"])
+        self.assertEqual(result, 0, err)
+        download.assert_called_once()
+        self.assertEqual(get_stream.call_args.args[1], 101)
+        result, _, err, get_stream, download = run(["--part", "2"])
+        self.assertEqual(result, 0, err)
+        download.assert_called_once()
+        self.assertEqual(get_stream.call_args.args[1], 202)
+
+        p1 = self.lib_dir / "多P白噪音 P1 [BV1hmWw6HEiK].m4a"
+        p2 = self.lib_dir / "多P白噪音 P2 [BV1hmWw6HEiK].m4a"
+        self.assertTrue(p1.is_file())
+        self.assertTrue(p2.is_file())
+        meta = load_meta(self.lib_dir)
+        self.assertEqual((meta["tracks"][p1.name]["bvid"], meta["tracks"][p1.name]["cid"]), ("BV1hmWw6HEiK", 101))
+        self.assertEqual((meta["tracks"][p2.name]["bvid"], meta["tracks"][p2.name]["cid"]), ("BV1hmWw6HEiK", 202))
+
+        result, out, err, get_stream, download = run(["--part", "1"])
+        self.assertEqual(result, 0, err)
+        download.assert_not_called()
+        self.assertIn("已在音库中，跳过", out)
+
+        result, _, err, get_stream, download = run(["--part", "2", "--force"])
+        self.assertEqual(result, 0, err)
+        download.assert_called_once()
+        self.assertEqual(get_stream.call_args.args[1], 202)
 
     def test_add_rejects_missing_part_and_reports_errors(self):
         video = Video("BV1hmWw6HEiK", "单P视频", "UP", 60)
