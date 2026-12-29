@@ -205,14 +205,14 @@ class ResizeRedrawTests(unittest.TestCase):
                     patch("wnoise.terminal._clear_block") as clear, \
                     redirect_stdout(io.StringIO()):
                 view.draw(elapsed=0, remaining=None, selected=0)
-                first_lines = list(view._last_lines)
+                first_lines = draw.call_args.args[1]
                 view.draw(elapsed=1, remaining=None, selected=0)
             expected = reflowed_rows(first_lines, 80)
             self.assertGreater(expected, len(first_lines))
             clear.assert_called_once()
             self.assertEqual(clear.call_args.args[1], expected)
             self.assertEqual(draw.call_args_list[-1].args[2], 0)
-            self.assertEqual(view.drawn, 3)
+            self.assertEqual(len(draw.call_args.args[1]), 3)
         finally:
             set_color_mode(None)
 
@@ -237,19 +237,18 @@ class ResizeRedrawTests(unittest.TestCase):
         try:
             view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
             with patch("wnoise.terminal.terminal_size", return_value=(120, 40)), \
-                    patch("wnoise.terminal._draw_block"), \
+                    patch("wnoise.terminal._draw_block") as draw, \
                     redirect_stdout(io.StringIO()):
                 view.draw(elapsed=0, remaining=None, selected=0)
-                first_lines = list(view._last_lines)
+                first_lines = draw.call_args.args[1]
             with patch("wnoise.terminal.terminal_size", return_value=(80, 40)), \
                     patch("wnoise.terminal._clear_block") as clear:
+                view.close()
                 view.close()
             expected = reflowed_rows(first_lines, 80)
             self.assertGreater(expected, 3)
             clear.assert_called_once()
             self.assertEqual(clear.call_args.args[1], expected)
-            self.assertEqual(view.drawn, 0)
-            self.assertEqual(view._last_lines, [])
         finally:
             set_color_mode(None)
 
