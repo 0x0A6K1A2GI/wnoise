@@ -166,7 +166,8 @@ def selected_native_player() -> NativePlayer | None:
     if output not in allowed:
         return None  # mpv 支持更多输出驱动，沿用用户选择的驱动。
     built = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
-    executable = shutil.which(str(built)) or shutil.which("wnoise-player")
-    if not executable or not helper_protocol_supported(executable):
-        return None
-    return NativePlayer(executable, output)
+    for candidate in (str(built), "wnoise-player"):
+        executable = shutil.which(candidate)
+        if executable and helper_protocol_supported(executable):
+            return NativePlayer(executable, output)
+    return None

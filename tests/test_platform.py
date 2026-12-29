@@ -90,6 +90,46 @@ class NativePlayerSelectionTests(unittest.TestCase):
     def test_old_helper_without_protocol_is_skipped(self):
         self.assertIsNone(self.select("linux", supported=False))
 
+    def test_incompatible_built_helper_falls_back_to_path_candidate(self):
+        def which(name):
+            return "/repo/build/wnoise-player" if str(name).endswith("build/wnoise-player") else "/usr/bin/wnoise-player"
+
+        with (
+            patch.dict(os.environ, {"WHITENOISE_PLAYER": "", "WHITENOISE_AO": ""}),
+            patch.object(native_player.sys, "platform", "linux"),
+            patch.object(native_player.shutil, "which", side_effect=which),
+            patch.object(
+                native_player,
+                "helper_protocol_supported",
+                side_effect=lambda path: path == "/usr/bin/wnoise-player",
+            ),
+        ):
+            player = selected_native_player()
+        self.assertIsInstance(player, NativePlayer)
+        self.assertEqual(player.executable, "/usr/bin/wnoise-player")
+
+    def test_compatible_built_helper_is_preferred_over_path(self):
+        def which(name):
+            return "/repo/build/wnoise-player" if str(name).endswith("build/wnoise-player") else "/usr/bin/wnoise-player"
+
+        with (
+            patch.dict(os.environ, {"WHITENOISE_PLAYER": "", "WHITENOISE_AO": ""}),
+            patch.object(native_player.sys, "platform", "linux"),
+            patch.object(native_player.shutil, "which", side_effect=which),
+            patch.object(native_player, "helper_protocol_supported", return_value=True),
+        ):
+            player = selected_native_player()
+        self.assertEqual(player.executable, "/repo/build/wnoise-player")
+
+    def test_all_incompatible_helpers_fall_back_to_mpv(self):
+        with (
+            patch.dict(os.environ, {"WHITENOISE_PLAYER": "", "WHITENOISE_AO": ""}),
+            patch.object(native_player.sys, "platform", "linux"),
+            patch.object(native_player.shutil, "which", return_value="/usr/bin/wnoise-player"),
+            patch.object(native_player, "helper_protocol_supported", return_value=False),
+        ):
+            self.assertIsNone(selected_native_player())
+
     def test_protocol_probe_rejects_binaries_that_do_not_answer(self):
         self.assertFalse(native_player.helper_protocol_supported("/nonexistent/wnoise-player"))
         self.assertFalse(native_player.helper_protocol_supported(sys.executable))
