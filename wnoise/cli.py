@@ -330,8 +330,15 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
             if existing is not None:
                 dest = existing.path
             else:
-                stem = safe_stem(video.title, video.bvid, part=args.part if multi_part else None)
+                stem = safe_stem(
+                    video.title,
+                    video.bvid,
+                    part=args.part if multi_part else None,
+                    cid=page.cid if multi_part else None,
+                )
                 dest = lib_dir / f"{stem}{stream.extension}"
+                if (dest.exists() or dest.is_symlink()) and not args.force:
+                    raise BilibiliError(f"音库里已存在同名文件：{dest.name}（如需覆盖请加 --force）")
             progress = _DownloadProgress()
             size = download_audio(stream, dest, progress=progress)
             progress.finish()

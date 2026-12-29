@@ -116,17 +116,20 @@ def parse_video_target(target: str) -> dict[str, Any] | None:
     return None
 
 
-def safe_stem(title: str, bvid: str, *, part: int | None = None, max_bytes: int = 200) -> str:
-    """生成音库文件名主体：清理非法字符并按 UTF-8 字节数截断，结尾附 [BV号]。"""
+def safe_stem(
+    title: str, bvid: str, *, part: int | None = None, cid: int | None = None, max_bytes: int = 200
+) -> str:
+    """生成音库文件名主体：清理非法字符并按 UTF-8 字节数截断，结尾附 [BV号]（多 P 附 [BV号_cid]）。"""
     base = re.sub(r'[\x00-\x1f/\\:*?"<>|]', " ", title)
     base = re.sub(r"\s+", " ", base).strip(" .")
-    suffix = f" P{part} [{bvid}]" if part else f" [{bvid}]"
+    label = f"{bvid}_{cid}" if cid is not None else bvid
+    suffix = f" P{part} [{label}]" if part else f" [{label}]"
     budget = max(1, max_bytes - len(suffix.encode("utf-8")))
     encoded = base.encode("utf-8")
     if len(encoded) > budget:
         base = encoded[:budget].decode("utf-8", "ignore").rstrip(" .")
     if not base:
-        return f"P{part} [{bvid}]" if part else bvid
+        return f"P{part} [{label}]" if part else bvid
     return f"{base}{suffix}"
 
 
@@ -364,6 +367,7 @@ def download_audio(
         if part.stat().st_size <= 0:
             errors.append("下载结果为空文件")
             continue
+        _clear_part_meta(part)
         part.replace(dest)
         return dest.stat().st_size
     detail = errors[-1] if errors else "未知错误"
@@ -388,44 +392,109 @@ def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
     return start, total
 
 
+def _part_meta_path(part: Path) -> Path:
+    return part.with_name(part.name + ".json")
+
+
+def _read_part_meta(part: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(_part_meta_path(part).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _clear_part_meta(part: Path) -> None:
+    _part_meta_path(part).unlink(missing_ok=True)
+
+
+def _write_part_meta(part: Path, etag: str | None, last_modified: str | None, total: int | None) -> None:
+    if not etag and not last_modified:
+        _clear_part_meta(part)
+        return
+    payload = {"etag": etag, "last_modified": last_modified, "total": total}
+    _part_meta_path(part).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _validator_matches(headers: Any, etag: str | None, last_modified: str | None) -> bool:
+    if etag:
+        return headers.get("ETag") == etag
+    if last_modified:
+        return headers.get("Last-Modified") == last_modified
+    return False
+
+
 def _download_from(
     url: str, part: Path, *, progress: Callable[[int, int | None], None] | None
 ) -> None:
     existing = part.stat().st_size if part.exists() else 0
+    stored_etag: str | None = None
+    stored_modified: str | None = None
+    if existing:
+        meta = _read_part_meta(part)
+        raw_etag = meta.get("etag")
+        raw_modified = meta.get("last_modified")
+        stored_etag = raw_etag if isinstance(raw_etag, str) and raw_etag else None
+        stored_modified = raw_modified if isinstance(raw_modified, str) and raw_modified else None
+        if not (stored_etag or stored_modified):
+            # 没有资源标识的旧 .part 无法确认版本，丢弃后从头下载。
+            part.unlink(missing_ok=True)
+            existing = 0
+    if not existing:
+        _clear_part_meta(part)
+
+    def discard_part() -> None:
+        nonlocal existing, stored_etag, stored_modified
+        part.unlink(missing_ok=True)
+        _clear_part_meta(part)
+        existing = 0
+        stored_etag = None
+        stored_modified = None
+
     for _ in range(2):
         headers = _headers(url, None, accept=None)
         if existing:
             headers["Range"] = f"bytes={existing}-"
+            headers["If-Range"] = stored_etag or stored_modified
         request = urllib.request.Request(url, headers=headers)
         try:
             response = urllib.request.urlopen(request, timeout=30)
         except urllib.error.HTTPError as error:
             if error.code == 416 and existing:
                 _, total = _parse_content_range(error.headers.get("Content-Range") if error.headers else None)
-                if total is not None and existing == total:
-                    return  # 本地 .part 已与服务器声明的完整长度一致
-                # 416 不代表 .part 已完整（可能过期或损坏）：丢弃后从头下载。
-                part.unlink(missing_ok=True)
-                existing = 0
+                if (
+                    total is not None
+                    and existing == total
+                    and error.headers is not None
+                    and _validator_matches(error.headers, stored_etag, stored_modified)
+                ):
+                    return  # 本地 .part 已与同一资源的完整长度一致
+                discard_part()
                 continue
             raise BilibiliError(f"HTTP {error.code}") from error
         with response:
             status = getattr(response, "status", 200)
             start, total = _parse_content_range(response.headers.get("Content-Range"))
-            if existing and status == 206 and start != existing:
-                # 服务器返回的区间与本地进度不一致，丢弃 .part 后重新请求。
-                part.unlink(missing_ok=True)
-                existing = 0
-                continue
-            if existing and status != 206:
-                existing = 0  # 服务器忽略了 Range，从头下载完整内容
-                total = None
+            if existing and status == 206:
+                if start != existing or not _validator_matches(response.headers, stored_etag, stored_modified):
+                    # 服务器返回的区间或资源标识与 .part 不一致，丢弃后重新下载。
+                    discard_part()
+                    continue
+            elif existing and status != 206:
+                # If-Range 判定资源已变化，或服务器忽略了 Range：从头下载完整内容。
+                discard_part()
             elif not existing and status == 206 and start not in (None, 0):
-                part.unlink(missing_ok=True)
+                discard_part()
                 raise BilibiliError("服务器返回了不完整的音频范围")
+            if not existing:
+                etag = response.headers.get("ETag")
+                modified = response.headers.get("Last-Modified")
+                stored_etag = etag if isinstance(etag, str) and etag else None
+                stored_modified = modified if isinstance(modified, str) and modified else None
             length = response.headers.get("Content-Length")
             if total is None and length and length.isdigit():
                 total = existing + int(length)
+            _write_part_meta(part, stored_etag, stored_modified, total)
             done = existing
             if progress:
                 progress(done, total)
@@ -441,7 +510,7 @@ def _download_from(
         if total is not None and done != total:
             if done < total:
                 raise BilibiliError(f"下载中断（{done}/{total} 字节），已保留进度可重试")
-            part.unlink(missing_ok=True)
+            discard_part()
             raise BilibiliError(f"下载长度异常（{done}/{total} 字节）")
         return
     raise BilibiliError("下载未完成")
