@@ -11,6 +11,9 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 
+[project.optional-dependencies]
+mpris = ["dbus-python>=1.3", "PyGObject>=3.42"]
+
 [project.scripts]
 wnoise = "wnoise.cli:main"
 

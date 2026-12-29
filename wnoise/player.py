@@ -46,6 +46,10 @@ class LayerControls(ABC):
     def switch_track(self, track: Track, *, gain_db: float = 0.0) -> None:
         """在当前播放层加载另一条音轨。"""
 
+    def set_volume(self, volume: float) -> None:
+        self.base_volume = clamp_vol(volume)
+        self.sync_volume()
+
     def nudge_volume(self, delta: int) -> None:
         self.base_volume = clamp_vol(self.base_volume + delta)
         self.sync_volume()

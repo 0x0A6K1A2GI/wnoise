@@ -13,6 +13,7 @@ from types import FrameType
 
 from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
+from .mpris import PlayerState, now_playing, playback_position_us, start_media_service
 from .native_player import NativeLayer, selected_native_player
 from .player import FallbackLayer, LayerControls, PlaybackError
 from .terminal import STYLE, PlaybackView, TerminalInput, configure, format_duration
@@ -93,10 +94,17 @@ def run_session(
     fade_window = 0.0
     if timer_seconds is not None and timer_seconds >= 5.0:
         fade_window = min(FADE_SECONDS, timer_seconds * 0.25)
+    track_number = 1
+    track_origin = 0.0
+    last_media_position = 0
 
     def switch_track(layer: LayerControls, track: Track) -> None:
+        nonlocal track_number, track_origin, last_media_position
         layer.switch_track(track, gain_db=track_gain(track))
         remember_track(lib_dir, track.filename)
+        track_number += 1
+        track_origin = elapsed_playback
+        last_media_position = 0
 
     exit_reason = "已停止"
     with ExitStack() as cleanup:
@@ -106,6 +114,67 @@ def run_session(
         layers, backend, is_alive = cleanup.enter_context(open_playback(configs, gains))
         if not mix_mode:
             remember_track(lib_dir, layers[0].track.filename)
+        media = start_media_service()
+        if media is not None:
+            cleanup.callback(media.close)
+
+        def step_track(offset: int) -> None:
+            current = layers[0].track.index - 1
+            switch_track(layers[0], tracks[(current + offset) % len(tracks)])
+
+        def set_paused(paused: bool | None) -> None:
+            # paused 为 None 时切换：混音模式整体反向切换，单轨模式切换当前层。
+            if mix_mode:
+                target = not all(layer.paused for layer in layers) if paused is None else paused
+                for layer in layers:
+                    if layer.paused != target:
+                        layer.toggle_pause()
+            elif paused is None or layers[0].paused != paused:
+                layers[0].toggle_pause()
+
+        def publish_media_state() -> None:
+            nonlocal last_media_position
+            if media is None:
+                return
+            length_us = 0
+            if not mix_mode and layers[0].track.duration and layers[0].track.duration > 0:
+                length_us = int(round(layers[0].track.duration * 1_000_000))
+            position_us = playback_position_us(elapsed_playback - track_origin, length_us)
+            if length_us and position_us < last_media_position:
+                media.notify_seeked(position_us)
+            last_media_position = position_us
+            all_paused = all(layer.paused for layer in layers)
+            media.update(
+                PlayerState(
+                    info=now_playing(layers, track_number),
+                    playback_status="Paused" if all_paused else "Playing",
+                    volume=layers[selected].base_volume / 100.0,
+                    position_us=position_us,
+                    can_next=not mix_mode and len(tracks) > 1,
+                    can_previous=not mix_mode and len(tracks) > 1,
+                )
+            )
+
+        def apply_media_command(command: tuple) -> bool:
+            """执行一条媒体接口命令，返回是否结束会话。"""
+            nonlocal exit_reason
+            name = command[0]
+            if name == "playpause":
+                set_paused(None)
+            elif name == "play":
+                set_paused(False)
+            elif name == "pause":
+                set_paused(True)
+            elif name in ("stop", "quit"):
+                exit_reason = "媒体控制已停止"
+                return True
+            elif name == "next" and not mix_mode:
+                step_track(1)
+            elif name == "previous" and not mix_mode:
+                step_track(-1)
+            elif name == "volume" and len(command) > 1:
+                layers[selected].set_volume(float(command[1]) * 100)
+            return False
 
         last_tick = time.monotonic()
         # 暂停只影响播放时长，定时仍按单调时钟倒计时。
@@ -145,6 +214,16 @@ def run_session(
                         exit_reason = "播放器已退出"
                         break
 
+                    if media is not None:
+                        stop_requested = False
+                        for command in media.poll():
+                            if apply_media_command(command):
+                                stop_requested = True
+                                break
+                        if stop_requested:
+                            break
+                        publish_media_state()
+
                     if view is not None:
                         view.draw(elapsed=elapsed_playback, remaining=remaining, selected=selected)
                     key = term.read_key(0.25)
@@ -155,13 +234,7 @@ def run_session(
                         exit_reason = "已退出播放"
                         break
                     if key in (" ", "p", "P"):
-                        if mix_mode:
-                            target_pause = not all(layer.paused for layer in layers)
-                            for layer in layers:
-                                if layer.paused != target_pause:
-                                    layer.toggle_pause()
-                        else:
-                            layers[0].toggle_pause()
+                        set_paused(None)
                     elif key in ("+", "=", "UP"):
                         layers[selected].nudge_volume(5)
                     elif key in ("-", "_", "DOWN"):
@@ -181,9 +254,7 @@ def run_session(
                         elif 1 <= num <= len(tracks):
                             switch_track(layers[0], tracks[num - 1])
                     elif not mix_mode and key in ("n", "N", "RIGHT", "b", "B", "LEFT"):
-                        offset = 1 if key in ("n", "N", "RIGHT") else -1
-                        current = layers[0].track.index - 1
-                        switch_track(layers[0], tracks[(current + offset) % len(tracks)])
+                        step_track(1 if key in ("n", "N", "RIGHT") else -1)
         finally:
             if view is not None:
                 view.close()
