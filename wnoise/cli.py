@@ -297,21 +297,19 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
     cookies = load_cookies()
     parsed = parse_video_target(target)
     if parsed:
-        video, _ = get_video(cookies=cookies, **parsed)
-        candidates = [video]
+        candidates = [parsed]
     else:
-        candidates = search_videos(target, limit=args.limit, page=args.page, cookies=cookies)
+        videos = search_videos(target, limit=args.limit, page=args.page, cookies=cookies)
+        candidates = [{"bvid": video.bvid} for video in videos]
         if not candidates:
             raise BilibiliError(f"没有找到与「{target}」相关的视频。")
 
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    added = 0
     failures = 0
     for index, candidate in enumerate(candidates, 1):
         prefix = f"[{index}/{len(candidates)}] " if len(candidates) > 1 else ""
         try:
+            video, pages = get_video(cookies=cookies, **candidate)
             tracks, meta = scan_library(lib_dir, probe_missing=False)
-            video, pages = get_video(bvid=candidate.bvid, cookies=cookies)
             if args.part > len(pages):
                 raise BilibiliError(f"「{video.title}」只有 {len(pages)} 个分P，无法下载第 {args.part} P。")
             page = pages[args.part - 1]
@@ -360,7 +358,6 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 duration=duration,
                 extra={"bvid": video.bvid, "cid": page.cid, "source": "bilibili"},
             )
-            added += 1
             display_name = entry.get("name") or dest.stem
             print(f"已加入音库：{display_name} -> {dest}")
             print(

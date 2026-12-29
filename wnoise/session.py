@@ -15,7 +15,7 @@ from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
 from .mpris import PlayerState, now_playing, playback_position_us, start_media_service
 from .native_player import NativeLayer, selected_native_player
-from .player import FallbackLayer, LayerControls, PlaybackError
+from .player import LayerControls, MpvLayer, PlaybackError
 from .terminal import STYLE, PlaybackView, TerminalInput, configure, format_duration
 
 FADE_SECONDS = 15.0
@@ -51,13 +51,12 @@ def open_playback(
                 yield native_layers, "C 混音播放器", native.is_alive
                 return
 
-    fallback_layers = [FallbackLayer(config.track, config.volume) for config in configs]
+    mpv_layers = [MpvLayer(config.track, config.volume) for config in configs]
     with ExitStack() as cleanup:
-        for layer, gain in zip(fallback_layers, gains):
+        for layer, gain in zip(mpv_layers, gains):
             cleanup.callback(layer.stop)
             layer.start(gain_db=gain)
-        backend = "mpv 无缝循环" if fallback_layers[0].use_mpv else "ffplay 基础循环"
-        yield fallback_layers, backend, lambda: any(layer.is_alive() for layer in fallback_layers)
+        yield mpv_layers, "mpv 无缝循环", lambda: any(layer.is_alive() for layer in mpv_layers)
 
 
 def run_session(

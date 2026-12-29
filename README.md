@@ -34,7 +34,6 @@
 | Python 3.10+ | 运行 `wnoise` | 必需 |
 | `ffmpeg` / `ffprobe` | 响度均衡、音频时长探测 | 建议安装 |
 | `mpv` | 备用播放后端（支持完整播控） | 未编译 C 播放器时需要 |
-| `ffplay` | 没有 `mpv` 时的最简循环播放 | 可选 |
 | D-Bus 绑定（`python-dbus`、`python-gobject`） | Linux 上的 MPRIS 媒体接口 | 可选 |
 
 ### 安装命令
@@ -129,7 +128,7 @@ wnoise mix 1:70 2:40 -t 30m
 
 ### 播放中按键
 
-原生 C 播放器与 `mpv` 支持以下实时控制；`ffplay` 提供基本循环、切歌和定时停止。
+原生 C 播放器与 `mpv` 都支持以下实时控制。
 
 | 按键 | 作用 |
 | --- | --- |
@@ -222,7 +221,7 @@ wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下�
 wnoise/
 ├── cli.py            # 命令行参数与各子命令
 ├── library.py        # 音库扫描、元数据读写、ffprobe 时长探测
-├── player.py         # mpv / ffplay 备用播放后端
+├── player.py         # mpv 备用播放后端
 ├── native_player.py  # C 混音进程控制接口（长度前缀分帧）
 ├── session.py        # 播放会话、定时淡出、按键与媒体接口调度
 ├── terminal.py       # 配色、按键读取、选曲与实时状态栏
@@ -245,6 +244,8 @@ tests/                # 单元测试
 python -m unittest discover -s tests
 ```
 
+运行 C 后端测试可用 `make test-native`。M4A 测试使用禁用了 FFmpeg 解复用回退的播放器，验证自写解复用路径跨循环边界的 PCM 输出。
+
 ### C 播放后端
 
 Python 负责音库、响度测量、按键、定时与媒体接口；`wnoise-player` 流式解码各音轨，并以单个 48 kHz 立体声 float32 流输出混音。
@@ -256,8 +257,8 @@ Python 负责音库、响度测量、按键、定时与媒体接口；`wnoise-pl
 
 ## 常见问题
 
-**提示未找到 `mpv` 或 `ffplay`？**\
-安装 `mpv`（推荐）或 `ffmpeg`（自带 `ffplay`），或编译原生 C 播放器，也可以临时设置 `WHITENOISE_PLAYER=mpv` 检查回退路径。
+**提示未找到 `mpv`？**\
+安装 `mpv` 或编译原生 C 播放器。装有 `mpv` 时，可以临时设置 `WHITENOISE_PLAYER=mpv` 检查回退路径。
 
 **播放没有声音？**\
 运行 `WHITENOISE_AO=null wnoise play 1 -t 10s` 可做无声自检，确认音轨解码和定时正常。

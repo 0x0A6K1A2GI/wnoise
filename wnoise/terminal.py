@@ -208,12 +208,6 @@ def format_size(size_bytes: int) -> str:
     return f"{val:.1f}G"
 
 
-def vol_bar(vol: int, width: int = 8) -> str:
-    ratio = clamp_vol(vol) / MAX_VOL
-    filled = int(round(ratio * width))
-    return "█" * filled + "░" * (width - filled)
-
-
 def _short_path(path: Path) -> str:
     home = Path.home()
     try:
@@ -382,38 +376,26 @@ def _print_library_plain(tracks: list[Track], lib_dir: Path, last_played: str | 
     if not tracks:
         print("（空）使用 `wnoise add <音频文件>` 添加，或直接把音频拖进音库目录。")
         return
-    cols = max(72, terminal_size()[0])
-    width = min(cols, 100)
-    content_w = width - 4
-    layout = _library_layout(content_w)
-    full, name_w, tags_w = layout
-    if full:
-        header = (
-            f"{'#':>2}  {pad_display('名称', name_w)}  {right_pad('时长', 8)}  "
-            f"{right_pad('大小', 6)}  {right_pad('音量', 4)}"
-            + (f"  {'标签':<{tags_w}}" if tags_w else "")
+    width = min(max(72, terminal_size()[0]), 100)
+    _, name_w, tags_w = _library_layout(width - 4)
+    header = (
+        f"{'#':>2}  {pad_display('名称', name_w)}  {right_pad('时长', 8)}  "
+        f"{right_pad('大小', 6)}  {right_pad('音量', 4)}"
+        + (f"  {'标签':<{tags_w}}" if tags_w else "")
+    )
+    print(header.rstrip())
+    print("─" * (width - 4))
+    for track in tracks:
+        mark = "*" if track.filename == last_played else " "
+        name = truncate_display(track.name, name_w)
+        line = (
+            f"{track.index:>2}{mark} {pad_display(name, name_w)}  "
+            f"{right_pad(format_duration(track.duration), 8)}  "
+            f"{right_pad(format_size(track.size), 6)}  {right_pad(f'{track.volume}%', 4)}"
         )
-        print(header.rstrip())
-        print("─" * min(width, 33 + name_w + (tags_w + 2 if tags_w else 0)))
-        for t in tracks:
-            mark = "*" if t.filename == last_played else " "
-            name = truncate_display(t.name, name_w)
-            tags = " · ".join(t.tags) if tags_w else ""
-            line = (
-                f"{t.index:>2}{mark} {pad_display(name, name_w)}  {right_pad(format_duration(t.duration), 8)}  "
-                f"{right_pad(format_size(t.size), 6)}  {right_pad(f'{t.volume}%', 4)}"
-            )
-            if tags_w:
-                line += f"  {truncate_display(tags, tags_w)}"
-            print(line.rstrip())
-    else:
-        print(f"{'#':>2}  {pad_display('名称', name_w)}  {right_pad('音量', 4)}")
-        for t in tracks:
-            mark = "*" if t.filename == last_played else " "
-            print(
-                f"{t.index:>2}{mark} {pad_display(truncate_display(t.name, name_w), name_w)}  "
-                f"{right_pad(f'{t.volume}%', 4)}"
-            )
+        if tags_w:
+            line += "  " + truncate_display(" · ".join(track.tags), tags_w)
+        print(line.rstrip())
 
 
 def print_library(tracks: list[Track], lib_dir: Path, last_played: str | None) -> None:
@@ -512,15 +494,6 @@ def reflowed_rows(lines: Sequence[str], cols: int) -> int:
     return sum(_wrapped_rows(line, cols) for line in lines)
 
 
-def _clear_rows(lines: Sequence[str], last_cols: int, drawn: int) -> int:
-    """退出清理时要擦除的行数；若终端列宽已变化，按当前列宽重新计算软换行后的行数。"""
-    if lines and last_cols:
-        cols = terminal_size()[0]
-        if cols != last_cols:
-            return reflowed_rows(lines, cols)
-    return drawn
-
-
 def _draw_block(out: Any, lines: list[str], previous: int) -> None:
     if previous:
         out.write(f"\x1b[{previous}A")
@@ -548,6 +521,31 @@ def _clear_block(out: Any, lines: int) -> None:
     out.flush()
 
 
+class _TerminalBlock:
+    """记录上次绘制的内容，供重绘和退出时擦除。"""
+
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+        self._cols = 0
+
+    def draw(self, out: Any, lines: list[str], cols: int) -> None:
+        previous = len(self._lines)
+        if previous and cols < self._cols:
+            # 终端变窄会把旧内容折成更多物理行，先按当前列宽清掉。
+            _clear_block(out, reflowed_rows(self._lines, cols))
+            previous = 0
+        _draw_block(out, lines, previous)
+        self._lines = lines
+        self._cols = cols
+
+    def clear(self, out: Any) -> None:
+        if self._lines:
+            cols = terminal_size()[0]
+            rows = len(self._lines) if cols == self._cols else reflowed_rows(self._lines, cols)
+            _clear_block(out, rows)
+            self._lines = []
+
+
 def pick_tracks(
     tracks: list[Track], lib_dir: Path, last_played: str | None
 ) -> list[Track] | None:
@@ -557,9 +555,7 @@ def pick_tracks(
         return None
     state = PickerState(len(tracks))
     out = sys.stdout
-    drawn = 0
-    last_lines: list[str] = []
-    last_cols = 0
+    block = _TerminalBlock()
     out.write("\x1b[?25l")
     out.flush()
     try:
@@ -570,15 +566,7 @@ def pick_tracks(
                 size = terminal_size()
                 if dirty or size != last_size:
                     lines = render_picker(tracks, lib_dir, last_played, state, *size)
-                    if last_lines and size[0] < last_cols:
-                        # 窗口变窄时终端会重排旧行，按重排后的实际行数清掉再重画。
-                        _clear_block(out, reflowed_rows(last_lines, size[0]))
-                        _draw_block(out, lines, 0)
-                    else:
-                        _draw_block(out, lines, drawn)
-                    drawn = len(lines)
-                    last_lines = lines
-                    last_cols = size[0]
+                    block.draw(out, lines, size[0])
                     last_size = size
                     dirty = False
                 key = term.read_key(0.25)
@@ -604,7 +592,7 @@ def pick_tracks(
                     if index < state.count:
                         state.cursor = index
     finally:
-        _clear_block(out, _clear_rows(last_lines, last_cols, drawn))
+        block.clear(out)
         out.write("\x1b[?25h")
         out.flush()
 
@@ -621,9 +609,7 @@ class PlaybackView:
         self.layers = layers
         self.mix_mode = mix_mode
         self.backend = backend
-        self.drawn = 0
-        self._last_lines: list[str] = []
-        self._last_cols = 0
+        self._block = _TerminalBlock()
 
     def _volume_segments(self, layer: LayerControls, bar_width: int) -> list[Segment]:
         filled = int(round(clamp_vol(layer.base_volume) / MAX_VOL * bar_width))
@@ -708,22 +694,10 @@ class PlaybackView:
         cols = terminal_size()[0]
         width = max(1, cols - 1)
         lines = self.render(elapsed=elapsed, remaining=remaining, selected=selected, width=width)
-        if self._last_lines and cols < self._last_cols:
-            # 窗口变窄时旧状态行会被软换行成更多物理行，按实际行数清掉再重画。
-            _clear_block(sys.stdout, reflowed_rows(self._last_lines, cols))
-            _draw_block(sys.stdout, lines, 0)
-        else:
-            _draw_block(sys.stdout, lines, self.drawn)
-        self.drawn = len(lines)
-        self._last_lines = list(lines)
-        self._last_cols = cols
+        self._block.draw(sys.stdout, lines, cols)
 
     def close(self) -> None:
-        out = sys.stdout
-        _clear_block(out, _clear_rows(self._last_lines, self._last_cols, self.drawn))
-        self.drawn = 0
-        self._last_lines = []
-        self._last_cols = 0
+        self._block.clear(sys.stdout)
 
 
 # ---------------------------------------------------------------------------

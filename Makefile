@@ -15,11 +15,18 @@ AUDIO_LIBS = libpulse-simple
 AUDIO_LDFLAGS =
 endif
 
-.PHONY: c-player
+.PHONY: c-player test-native
 c-player: build/wnoise-player
 
-build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC)
+test-native: c-player build/wnoise-player-m4a-test
+	python -m unittest discover -s tests -p test_native_player.py
+
+# The test player must fail if the AAC fixture ever falls back to FFmpeg demuxing.
+build/wnoise-player-m4a-test: TEST_CPPFLAGS = -Davformat_open_input=wnoise_test_reject_demux
+build/wnoise-player-m4a-test: tests/reject_ffmpeg_demux.c
+
+build/wnoise-player build/wnoise-player-m4a-test: Makefile native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC)
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) -std=c11 -Wall -Wextra \
+	$(CC) $(CPPFLAGS) $(TEST_CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) -std=c11 -Wall -Wextra \
 		$$($(PKG_CONFIG) --cflags $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(filter %.c,$^) \
 		$(LDFLAGS) $$($(PKG_CONFIG) --libs $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(AUDIO_LDFLAGS) -o $@
