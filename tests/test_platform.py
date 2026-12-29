@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wnoise import settings
+from wnoise import native_player, settings
+from wnoise.native_player import NativePlayer, selected_native_player
 from wnoise.player import MPV_SOCKET_PATH_MAX, mpv_socket_dir
 
 
@@ -63,6 +64,31 @@ class MpvSocketDirTests(unittest.TestCase):
                     )
                 finally:
                     directory.cleanup()
+
+
+class NativePlayerSelectionTests(unittest.TestCase):
+    def select(self, platform, output=""):
+        with (
+            patch.dict(os.environ, {"WHITENOISE_PLAYER": "", "WHITENOISE_AO": output}),
+            patch.object(native_player.sys, "platform", platform),
+            patch.object(native_player.shutil, "which", return_value="/usr/local/bin/wnoise-player"),
+        ):
+            return selected_native_player()
+
+    def test_darwin_prefers_coreaudio(self):
+        player = self.select("darwin")
+        self.assertIsInstance(player, NativePlayer)
+        self.assertEqual(player.output, "coreaudio")
+
+    def test_linux_prefers_pulse(self):
+        player = self.select("linux")
+        self.assertIsInstance(player, NativePlayer)
+        self.assertEqual(player.output, "pulse")
+
+    def test_other_output_driver_is_left_to_mpv(self):
+        self.assertIsNone(self.select("darwin", "pulse"))
+        self.assertIsNone(self.select("linux", "coreaudio"))
+        self.assertIsNone(self.select("win32"))
 
 
 if __name__ == "__main__":

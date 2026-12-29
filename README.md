@@ -1,6 +1,6 @@
 # whitenoise (`wnoise`)
 
-轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 上优先使用原生 C 播放器，C 播放器不可用或启动失败时自动切换到 `mpv`；在 macOS 上使用 `mpv`（或 `ffplay`）播放。仅安装了 `ffplay` 时也能使用基本播放功能。
+轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 和 macOS 上优先使用原生 C 播放器（Linux 走 PulseAudio，macOS 走 CoreAudio），C 播放器不可用或启动失败时自动切换到 `mpv`。仅安装了 `ffplay` 时也能使用基本播放功能。
 
 ## 安装
 
@@ -24,10 +24,11 @@ install -Dm755 build/wnoise-player ~/.local/bin/wnoise-player
 
 从源码运行时会直接发现 `build/wnoise-player`，可以省略 `install`。用 pipx 或 pip 安装的命令从 `PATH` 查找 `wnoise-player`。也可以只安装 `mpv` 使用备用后端。
 
-在 macOS 上无需编译 C 后端，用 Homebrew 安装 `mpv` 和 `ffmpeg` 即可使用全部播放与响度均衡功能。
+在 macOS 上可以用 Homebrew 安装 `mpv` 和 `ffmpeg` 直接使用；也可以安装 Xcode Command Line Tools 与 `ffmpeg` 后编译原生 CoreAudio 后端（无需 PulseAudio）。
 
 ```sh
-brew install mpv ffmpeg
+brew install ffmpeg
+make c-player
 pipx install .
 ```
 
@@ -97,7 +98,7 @@ C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、�
 
 - `WHITENOISE_DIR`：自定义默认音库路径
 - `WHITENOISE_PLAYER`：设为 `mpv` 可跳过 C 后端
-- `WHITENOISE_AO`：C 后端支持 `pulse`（默认）和 `null`（无声测试）。其他值由 `mpv` 的 `--ao` 处理
+- `WHITENOISE_AO`：C 后端在 Linux 支持 `pulse`（默认）和 `null`（无声测试），在 macOS 支持 `coreaudio`（默认）和 `null`。其他值由 `mpv` 的 `--ao` 处理
 - `WHITENOISE_MPRIS`：设为 `0` 时不注册 MPRIS 媒体接口
 
 ## 开发
@@ -106,7 +107,7 @@ C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、�
 
 ### C 播放后端
 
-Python 处理音库、响度测量、按键和定时。`wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。
+Python 处理音库、响度测量、按键和定时。`wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。音频输出按平台选择：Linux 使用 PulseAudio（`native/output_pulse.c`），macOS 使用 AudioQueue/CoreAudio（`native/output_coreaudio.c`）。
 
 对于常见的单音轨 AAC-LC `.m4a`，C 后端直接分页读取文件内的采样表，长录音无需在内存中保存每个 AAC 包的索引。其他格式和含复杂编辑的 M4A 交由 FFmpeg 解复用。
 
