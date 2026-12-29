@@ -1,67 +1,149 @@
 # whitenoise (`wnoise`)
 
-轻量白噪音循环播放 CLI，支持实时调音量、暂停、切歌、定时淡出和混音。在 Linux 和 macOS 上优先使用原生 C 播放器（Linux 走 PulseAudio，macOS 走 CoreAudio），C 播放器不可用或启动失败时自动切换到 `mpv`。仅安装了 `ffplay` 时也能使用基本播放功能。
+> 轻量、无干扰的命令行白噪音播放器。
+
+`wnoise` 把本地白噪音变成一个随手可用的循环音源：无缝循环、多层混音、定时淡出、自动响度均衡，还能直接从 Bilibili 搜索并下载白噪音入库。
+
+- **原生性能**：Linux（PulseAudio）与 macOS（CoreAudio）使用原生 C 混音播放器，其余情况自动回退到 `mpv`
+- **安静专注**：交互式选曲、多行实时状态栏、播放中快捷键，全程不离开终端
+- **省心音质**：EBU R128 自动响度均衡，不同来源的白噪音听感一致
+- **B 站下载**：内置爬虫，搜索、下载、写入元数据一步完成
+- **桌面集成**：Linux 下提供 MPRIS 媒体接口，可被桌面壳、媒体键和 `playerctl` 识别
+
+## 目录
+
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [音库](#音库)
+- [播放与混音](#播放与混音)
+- [Bilibili 白噪音下载](#bilibili-白噪音下载)
+- [自动响度均衡](#自动响度均衡)
+- [终端界面](#终端界面)
+- [媒体接口（MPRIS）](#媒体接口mpris)
+- [环境变量](#环境变量)
+- [开发](#开发)
+- [常见问题](#常见问题)
+- [许可证](#许可证)
 
 ## 安装
 
-需要 Python 3.10 或更新版本。自动响度均衡使用 `ffmpeg`，音频时长读取使用 `ffprobe`。
+### 环境要求
 
-克隆仓库后，在仓库目录安装。
+| 依赖 | 用途 | 是否必需 |
+| --- | --- | --- |
+| Python 3.10+ | 运行 `wnoise` | 必需 |
+| `ffmpeg` / `ffprobe` | 响度均衡、音频时长探测 | 建议安装 |
+| `mpv` | 备用播放后端（支持完整播控） | 未编译 C 播放器时需要 |
+| `ffplay` | 没有 `mpv` 时的最简循环播放 | 可选 |
+| D-Bus 绑定（`python-dbus`、`python-gobject`） | Linux 上的 MPRIS 媒体接口 | 可选 |
+
+### 安装命令
+
+克隆仓库后，在仓库目录执行：
 
 ```sh
 pipx install .
 wnoise --help
 ```
 
-在 Python 虚拟环境中也可以用 `python -m pip install .` 安装。在源码目录可直接运行 `python -m wnoise --help` 或 `./whitenoise.py --help`。
+也可以在虚拟环境中用 `python -m pip install .` 安装，或直接在源码目录运行 `python -m wnoise --help` / `./whitenoise.py --help`。
 
-在 Linux 上使用 C 后端需安装 C 编译器、`make`、`pkg-config`，以及 FFmpeg（5.1 或更新）和 PulseAudio 的开发库。PipeWire 的 PulseAudio 兼容服务也支持音频输出。
+Linux 下可通过系统包管理器安装 `mpv` 与 `ffmpeg`（例如 Arch：`sudo pacman -S mpv ffmpeg`）。
+
+### 编译原生 C 播放器（可选）
+
+**Linux**：需要 C 编译器、`make`、`pkg-config`，以及 FFmpeg（5.1 或更新）和 PulseAudio 的开发库（PipeWire 的 PulseAudio 兼容服务同样可用）。
 
 ```sh
 make c-player
 install -Dm755 build/wnoise-player ~/.local/bin/wnoise-player
 ```
 
-从源码运行时会直接发现 `build/wnoise-player`，可以省略 `install`。用 pipx 或 pip 安装的命令从 `PATH` 查找 `wnoise-player`。也可以只安装 `mpv` 使用备用后端。
-
-在 macOS 上可以用 Homebrew 安装 `mpv` 和 `ffmpeg` 直接使用；也可以安装 Xcode Command Line Tools 与 `ffmpeg` 后编译原生 CoreAudio 后端（无需 PulseAudio）。
+**macOS**：需要 Xcode Command Line Tools 与 Homebrew 安装的 `ffmpeg`，无需 PulseAudio。
 
 ```sh
-brew install ffmpeg
+brew install ffmpeg mpv
 make c-player
 pipx install .
 ```
 
-## 默认音库
+从源码运行时会自动发现 `build/wnoise-player`，可省略 `install`；通过 pipx / pip 安装的命令会从 `PATH` 查找 `wnoise-player`。也可以不编译 C 后端，只安装 `mpv` 使用备用后端。
 
-- 目录：Linux 为 `~/.local/share/wnoise/`，macOS 为 `~/Library/Application Support/wnoise/`（可用 `--dir` 或环境变量 `WHITENOISE_DIR` 覆盖）
-- 元数据：音库目录下的 `.whitenoise.json`（缓存时长、显示名、默认音量、标签、上次播放记录）
-- 使用 `wnoise add` 导入自己的音频，首次导入时会自动创建音库目录。
-- 直接把 `.m4a` / `.mp3` / `.flac` / `.ogg` / `.opus` / `.wav` / `.aac` / `.webm` / `.mka` 放进目录也会被自动识别。
-
-## 常用命令
-
-音量范围为 0–150%。例如 `wnoise play 1 -v 150` 以最高音量播放第 1 条。
+## 快速开始
 
 ```bash
-wnoise                                  # 交互式选曲（↑↓ 选择，空格勾选多首混音，回车播放）
-wnoise ls                               # 查看音库列表
-wnoise play                             # 循环播放上次听的那条（首次为第 1 条）
-wnoise play 1 -v 65 -t 45m              # 播第 1 条，音量 65%，45 分钟后淡出停止
-wnoise play 雪夜 -t 1h30m               # 按关键词模糊匹配
-wnoise mix 1:70 2:40 -t 30m             # 多层白噪音叠加循环，独立指定每层音量
-
 wnoise add ~/Downloads/rain.m4a --name "夜雨" --tag "助眠,雨声" -v 75
-wnoise add ~/big.flac --link            # 软链接进音库，不额外占空间
-wnoise add ~/new.mp3 --move             # 移动文件进音库
-wnoise meta 1 --name "冬季小屋雪夜" -v 70 --tag "雪夜,壁炉"
-wnoise rm 2 --delete                    # 从音库删除文件/软链接（软链接不删原文件）
-wnoise dir                              # 显示音库目录路径
+wnoise                                  # 打开交互式选曲界面
+wnoise play 雪夜 -v 65 -t 45m           # 播放「雪夜」，音量 65%，45 分钟后淡出停止
+wnoise mix 1:70 2:40 -t 1h              # 两层白噪音叠加混音，分别设为 70% 与 40%
+wnoise bili add "白噪音 雨声" -l 2       # 从 B 站搜索并下载 2 条白噪音入库
 ```
+
+## 音库
+
+| 平台 | 默认音库目录 |
+| --- | --- |
+| Linux | `~/.local/share/wnoise/` |
+| macOS | `~/Library/Application Support/wnoise/` |
+
+可通过 `--dir <路径>` 或环境变量 `WHITENOISE_DIR` 覆盖。
+
+- 元数据保存在音库目录下的 `.whitenoise.json`，记录显示名、默认音量、标签、时长缓存与上次播放记录
+- 首次 `wnoise add` 会自动创建音库目录
+- 直接把 `.m4a`、`.mp3`、`.flac`、`.ogg`、`.opus`、`.wav`、`.aac`、`.webm`、`.mka`、`.m4s` 放进目录也会被自动识别
+
+### 音库管理
+
+| 命令 | 说明 |
+| --- | --- |
+| `wnoise ls`（别名 `list`） | 列出音库中的所有白噪音 |
+| `wnoise add <文件>` | 添加本地音频，支持 `-n/--name`、`-v/--volume`、`--tag`、`--filename`、`--force`、`--link`、`--move` |
+| `wnoise meta <目标>` | 修改显示名、默认音量或标签；支持 `--clear-tags`，`--name ""` 恢复为文件名 |
+| `wnoise rm <目标>` | 清除音轨元数据；加 `--delete` 同时删除音库中的文件或软链接 |
+| `wnoise dir` | 打印当前音库目录路径 |
+
+```bash
+wnoise add ~/big.flac --link                  # 软链接进音库，不额外占空间
+wnoise add ~/new.mp3 --move                   # 移动文件进音库
+wnoise meta 1 --name "冬季小屋雪夜" -v 70 --tag "雪夜,壁炉"
+wnoise rm 2 --delete                          # 软链接只删链接，不动原文件
+```
+
+## 播放与混音
+
+音量范围为 0–150%。`play` / `mix` 的目标支持**编号、显示名、文件名关键词或标签**；`play` 不带参数时循环播放上次听的那条（首次为第 1 条）。
+
+| 命令 | 说明 |
+| --- | --- |
+| `wnoise play [目标] [-v 音量] [-t 定时]` | 单轨无限循环播放 |
+| `wnoise mix <目标[:音量]> ... [-t 定时]` | 多层白噪音同时循环，每层可独立指定初始音量 |
+| `wnoise`（无参数） | 交互式选曲，可单选或勾选多首混音 |
+
+定时支持 `30`、`30m`、`1h30m`、`45s`、`01:00:00` 等写法，结束前自动淡出（最长 15 秒）。加 `--no-normalize` 可按原始响度播放。
+
+```bash
+wnoise play 1 -v 65 -t 45m
+wnoise play 雪夜 -t 1h30m
+wnoise mix 1:70 2:40 -t 30m
+```
+
+### 播放中按键
+
+原生 C 播放器与 `mpv` 支持以下实时控制；`ffplay` 提供基本循环、切歌和定时停止。
+
+| 按键 | 作用 |
+| --- | --- |
+| `空格` / `p` | 暂停 / 继续 |
+| `+` / `-` 或 `↑` / `↓` | 音量 ±5（混音模式作用于当前选中层） |
+| `m` | 静音 / 取消静音 |
+| `n` / `b` 或 `←` / `→` | 上一条 / 下一条（单轨模式） |
+| `1`–`9` | 单轨模式跳转对应编号；混音模式切换待调节的层 |
+| `t` | 追加 +15 分钟定时淡出 |
+| `q` / `Ctrl+C` | 立即干净退出 |
 
 ## Bilibili 白噪音下载
 
-内置爬虫通过 B 站 Web API 搜索视频并下载音质最高的音频（优先 AAC，直接存为 `.m4a`），完成后自动写入音库与元数据：显示名取视频标题，标签取视频自带的 B 站标签（可加 `--tag` 追加），并记录 `bvid` 与 `cid` 供去重；多 P 视频的文件名会带 `P1`、`P2` 分 P 后缀和稳定的 `cid`（如 `标题 P1 [BV号_cid].m4a`），分 P 顺序调整也不会互相覆盖。
+内置爬虫直接调用 B 站 Web API 搜索视频，并下载音质最高的音频流（优先 AAC，直接存为 `.m4a`；FLAC 等其他编码交由 FFmpeg 解复用）。
 
 ```bash
 wnoise bili search "白噪音 雨声" -l 10            # 搜索视频，列出 BV 号、时长、UP 主
@@ -70,63 +152,124 @@ wnoise bili add https://www.bilibili.com/video/BV1cv411y7uy -p 2 --name "夜雨"
 wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下载前 2 条
 ```
 
-- `add` 支持 BV 号、av 号、视频链接或搜索关键词；`-l/--limit` 为关键词搜索时下载的条数（默认 1），`--page` 翻页，`-p/--part` 选择多 P 视频的分 P
-- 同一视频的同一分 P（`bvid` + `cid`）已在音库中会自动跳过，`--force` 可重新下载；下载先写 `.part` 临时文件，仅在服务器 `ETag` / `Last-Modified` 与上次一致时断点续传，否则丢弃旧进度重新下载
-- 默认匿名访问；设置 `WHITENOISE_COOKIES=1` 后才会读取本机 Firefox 的 bilibili.com 登录 cookie（临时拷贝读取，不落盘）以获得更好的音质，且 cookie 只会发送给 bilibili.com API 域名，不会发给音频 CDN；也可用 `WHITENOISE_COOKIES_DB`（或 `BILI_COOKIES_DB`）指定 cookies.sqlite 路径
+| 子命令 | 参数 |
+| --- | --- |
+| `bili search <关键词>` | `-l/--limit` 显示条数（默认 10）、`--page` 页码 |
+| `bili add <目标>` | 目标支持 BV 号、av 号、视频链接或搜索关键词；支持 `-l/--limit`、`--page`、`-p/--part`、`-n/--name`、`-v/--volume`、`--tag`、`--force` |
+
+### 文件、去重与断点续传
+
+- **自动入库**：下载完成后写入音库和元数据——显示名取视频标题，标签合并手动 `--tag` 与视频自带标签（最多 8 个），并记录 `bvid`、`cid`、来源与时长
+- **命名规则**：单 P 视频为 `标题 [BV号].m4a`；多 P 视频带分 P 与稳定 `cid`，如 `标题 P1 [BV号_cid].m4a`，即使分 P 顺序调整也不会互相覆盖
+- **去重**：同一视频的同一分 P（`bvid` + `cid`）已在音库中会自动跳过，`--force` 可重新下载；目标文件已存在但无法确认是同一分 P 时会拒绝覆盖
+- **断点续传**：下载先写 `.part` 临时文件，并在 `.part.json` 记录服务器 `ETag` / `Last-Modified`；只有资源标识一致时才带 `Range` + `If-Range` 续传，否则丢弃旧进度重新下载
+
+### Cookie 与隐私
+
+- **默认匿名访问**：不会自动读取或发送任何登录凭据
+- 设置 `WHITENOISE_COOKIES=1` 后，才会读取本机 Firefox 的 bilibili.com 登录 cookie（临时拷贝读取，不落盘）以获得更好的音质
+- Cookie 只会发送给 `https://*.bilibili.com` API 域名，不会发给音频 CDN，跨域重定向也会剥离
+- 也可用 `WHITENOISE_COOKIES_DB`（或 `BILI_COOKIES_DB`）直接指定 `cookies.sqlite` 路径（指定即视为开启）
 
 ## 自动响度均衡
 
-单轨播放和混音默认按 EBU R128 分析每条音轨，目标为 −20 LUFS。增益在播放时应用，并为采样中测到的峰值保留余量。`-v`、混音里的 `音轨:音量` 和播放中的音量键仍可以调整相对音量。
+单轨播放和混音默认按 **EBU R128** 分析每条音轨，目标响度为 **−20 LUFS**，并在播放时应用增益，同时为采样中测到的峰值保留余量。`-v`、混音中的 `目标:音量` 和播放中的音量键调整的都是相对音量。
 
-首次播放时会测量并缓存结果。长录音取开头、中段和后段各 15 秒，逐段解码后一起测量，临时采样在分析结束后自动清理。文件变化后会重新测量。没有可用的测量结果且 `ffmpeg` 无法完成分析时，会按原始响度播放。
-
-如需临时关闭均衡，运行 `wnoise play 1 --no-normalize`、`wnoise mix 1 2 --no-normalize` 或 `wnoise --no-normalize`。
+- 首次播放时测量并缓存结果；文件变化后自动重新测量
+- 长录音取开头、中段、后段各 15 秒测量，临时采样在分析完成后自动清理
+- 没有可用测量结果且 `ffmpeg` 无法分析时，按原始响度播放
+- 临时关闭均衡：`wnoise play 1 --no-normalize`、`wnoise mix 1 2 --no-normalize` 或 `wnoise --no-normalize`
 
 ## 终端界面
 
-在支持 ANSI 的终端里，`wnoise ls` 与选曲界面使用圆角边框与低饱和度配色，播放时显示多行实时状态栏（音量条、定时、暂停/静音/淡出状态）。选曲界面用 `↑`/`↓`（或 `j`/`k`）移动、`空格` 勾选多首混音、`回车` 播放、`1`–`9` 直达对应编号、`q` 或 `Esc` 退出；鼠标不需要，列表超出高度时自动滚动。
+在支持 ANSI 的终端中，`wnoise ls` 与选曲界面使用圆角边框与低饱和度配色，播放时显示多行实时状态栏（音量条、定时、暂停/静音/淡出状态）。
 
-非 TTY 输出、`NO_COLOR=1`、`TERM=dumb` 或 `--no-color` 会退回无样式的纯文本表格。
+| 操作 | 作用 |
+| --- | --- |
+| `↑` / `↓`（或 `j` / `k`） | 移动光标 |
+| `空格` | 勾选多首，回车后混音播放 |
+| `回车` | 播放选中的音轨 |
+| `1`–`9` | 直达对应编号 |
+| `Home` / `End` | 跳到列表首尾 |
+| `q` / `Esc` | 取消退出 |
 
-## 播放中按键
-
-C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、切歌和定时停止。
-
-- `空格` / `p`：暂停 / 继续
-- `+` / `-` 或 `↑` / `↓`：音量 ±5（混音模式下作用于当前选中层）
-- `m`：静音 / 取消静音
-- `n` / `b` 或 `←` / `→`：切换上一条 / 下一条（单轨模式）
-- `1`–`9`：单轨模式跳转对应编号；混音模式切换待调节的层
-- `t`：追加 +15 分钟定时淡出
-- `q` / `Ctrl+C`：立即干净退出
+列表超出高度时自动滚动，无需鼠标。非 TTY 输出、`NO_COLOR=1`、`TERM=dumb` 或 `--no-color` 会退回无样式的纯文本表格。
 
 ## 媒体接口（MPRIS）
 
-播放时会在会话总线注册 `org.mpris.MediaPlayer2.wnoise`，iNiR 等桌面壳的媒体控件、媒体键以及 `playerctl --player=wnoise` 都能识别当前播放的白噪音。
+播放时会在 D-Bus 会话总线注册 `org.mpris.MediaPlayer2.wnoise`，iNiR 等桌面壳的媒体控件、媒体键以及 `playerctl --player=wnoise` 都能识别当前播放的白噪音。
 
-- 元数据：标题（混音时为各层名称以 ` + ` 连接）、`wnoise`、标签列表（混音时为「混音」）、文件地址与单轨时长；播放位置按循环取模
-- 支持的控制：播放 / 暂停、音量、单轨模式的上一条 / 下一条、停止
-- 需要 Python 的 D-Bus 绑定（Arch 上安装 `python-dbus` 和 `python-gobject`，或 `pip install '.[mpris]'`）；缺少时自动跳过，不影响播放。设置 `WHITENOISE_MPRIS=0` 可关闭
-- MPRIS 仅在 Linux 上启用，macOS 等其他平台自动跳过
+- **元数据**：标题（混音时为各层名称以 ` + ` 连接）、`wnoise`、标签列表（混音时为「混音」）、文件地址与单轨时长；播放位置按循环取模
+- **控制**：播放 / 暂停、音量、单轨模式的上一条 / 下一条、停止
+- **依赖**：`pip install '.[mpris]'`，或从系统包安装 `python-dbus` 与 `python-gobject`；缺少时自动跳过，不影响播放
+- **平台**：仅 Linux 启用，macOS 等其他平台自动跳过；设置 `WHITENOISE_MPRIS=0` 可关闭
 
 ## 环境变量
 
-- `WHITENOISE_DIR`：自定义默认音库路径
-- `WHITENOISE_PLAYER`：设为 `mpv` 可跳过 C 后端
-- `WHITENOISE_AO`：C 后端在 Linux 支持 `pulse`（默认）和 `null`（无声测试），在 macOS 支持 `coreaudio`（默认）和 `null`。其他值由 `mpv` 的 `--ao` 处理
-- `WHITENOISE_MPRIS`：设为 `0` 时不注册 MPRIS 媒体接口
-- `WHITENOISE_COOKIES`：设为 `1` 时 `wnoise bili` 才会读取本机 Firefox 的登录 cookie（默认匿名）
-- `WHITENOISE_COOKIES_DB`：`wnoise bili` 读取登录 cookie 的 Firefox cookies.sqlite 路径（指定路径即视为开启）
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `WHITENOISE_DIR` | 平台默认音库目录 | 自定义默认音库路径 |
+| `WHITENOISE_PLAYER` | 自动 | 设为 `mpv` 可跳过 C 后端 |
+| `WHITENOISE_AO` | Linux `pulse` / macOS `coreaudio` | C 后端音频输出；也可设为 `null`（无声测试）。其他值交给 `mpv --ao` 处理 |
+| `WHITENOISE_MPRIS` | 启用 | 设为 `0` 时不注册 MPRIS 媒体接口 |
+| `WHITENOISE_COOKIES` | 匿名 | 设为 `1` 时 `wnoise bili` 读取本机 Firefox 登录 cookie |
+| `WHITENOISE_COOKIES_DB` | 自动查找 | 指定 Firefox `cookies.sqlite` 路径（别名 `BILI_COOKIES_DB`） |
+| `NO_COLOR` | 未设置 | 任意值关闭彩色输出 |
 
 ## 开发
 
-源码在 `wnoise/`。在仓库目录运行 `python -m unittest discover -s tests` 可检查播放器资源清理和响度均衡。
+```text
+wnoise/
+├── cli.py            # 命令行参数与各子命令
+├── library.py        # 音库扫描、元数据读写、ffprobe 时长探测
+├── player.py         # mpv / ffplay 备用播放后端
+├── native_player.py  # C 混音进程控制接口（长度前缀分帧）
+├── session.py        # 播放会话、定时淡出、按键与媒体接口调度
+├── terminal.py       # 配色、按键读取、选曲与实时状态栏
+├── loudness.py       # EBU R128 响度分析与缓存
+├── mpris.py          # Linux MPRIS 媒体接口
+└── bilibili.py       # Bilibili 搜索、下载与元数据
+native/
+├── player.c          # C 播放器主循环与控制通道
+├── decoder.c         # FFmpeg 解码与重采样
+├── m4a.c             # AAC-LC M4A 采样表直读
+├── output.h          # 音频输出接口
+├── output_pulse.c    # Linux PulseAudio 输出
+└── output_coreaudio.c # macOS AudioQueue / CoreAudio 输出
+tests/                # 单元测试
+```
+
+运行测试：
+
+```sh
+python -m unittest discover -s tests
+```
 
 ### C 播放后端
 
-Python 处理音库、响度测量、按键和定时。`wnoise-player` 流式解码各音轨，以单个 48 kHz 立体声音频流输出混音。音频输出按平台选择：Linux 使用 PulseAudio（`native/output_pulse.c`），macOS 使用 AudioQueue/CoreAudio（`native/output_coreaudio.c`）。
+Python 负责音库、响度测量、按键、定时与媒体接口；`wnoise-player` 流式解码各音轨，并以单个 48 kHz 立体声 float32 流输出混音。
 
-对于常见的单音轨 AAC-LC `.m4a`，C 后端直接分页读取文件内的采样表，长录音无需在内存中保存每个 AAC 包的索引。其他格式和含复杂编辑的 M4A 交由 FFmpeg 解复用。
+- 音频输出按平台选择：Linux 使用 PulseAudio，macOS 使用 AudioQueue（CoreAudio）
+- 常见单音轨 AAC-LC `.m4a` 直接分页读取采样表，长录音无需在内存中保存每个包索引；其他格式和复杂 M4A 交由 FFmpeg 解复用
+- 控制通道使用 4 字节大端长度前缀分帧的 `SOCK_STREAM` socketpair；新版 Python 启动前会用 `wnoise-player --protocol` 探测协议版本，旧版 helper 会被立即跳过
+- 真实音频输出在首块成功写入后才向 Python 报告就绪，启动失败会立即回退到 `mpv`
+
+## 常见问题
+
+**提示未找到 `mpv` 或 `ffplay`？**\
+安装 `mpv`（推荐）或 `ffmpeg`（自带 `ffplay`），或编译原生 C 播放器，也可以临时设置 `WHITENOISE_PLAYER=mpv` 检查回退路径。
+
+**播放没有声音？**\
+运行 `WHITENOISE_AO=null wnoise play 1 -t 10s` 可做无声自检，确认音轨解码和定时正常。
+
+**B 站请求失败（HTTP 412 / 429）？**\
+触发了 B 站风控或频率限制，稍后重试并减少一次下载或搜索的条数。
+
+**不同白噪音音量忽大忽小？**\
+默认已开启自动响度均衡；确认没有传 `--no-normalize`，且系统已安装 `ffmpeg`。
+
+**终端里颜色或边框显示异常？**\
+使用 `--no-color`、设置 `NO_COLOR=1`，或确认终端支持 ANSI 转义序列。
 
 ## 许可证
 
