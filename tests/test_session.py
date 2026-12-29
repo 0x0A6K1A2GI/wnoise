@@ -11,8 +11,9 @@ from wnoise.session import LayerConfig, run_session
 
 
 class PlaybackSessionTests(unittest.TestCase):
+    @patch("wnoise.session.start_media_service", return_value=None)
     @patch("wnoise.session.selected_native_player", return_value=None)
-    def test_partial_startup_stops_layers_and_restores_signals(self, _select_native):
+    def test_partial_startup_stops_layers_and_restores_signals(self, _select_native, _media):
         track = Track(1, "test.wav", Path("test.wav"), "test", 0)
         configs = [LayerConfig(track, 80), LayerConfig(track, 60)]
         started = Mock(spec=FallbackLayer)
@@ -31,8 +32,9 @@ class PlaybackSessionTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGINT), old_sigint)
         self.assertEqual(signal.getsignal(signal.SIGTERM), old_sigterm)
 
+    @patch("wnoise.session.start_media_service", return_value=None)
     @patch("wnoise.session.selected_native_player")
-    def test_failed_native_start_is_cleaned_up_before_mpv(self, select_native):
+    def test_failed_native_start_is_cleaned_up_before_mpv(self, select_native, _media):
         native = select_native.return_value
         native.start.side_effect = PlaybackError("C 播放器无法打开音频输出")
         track = Track(1, "test.wav", Path("test.wav"), "test", 0)

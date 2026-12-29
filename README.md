@@ -77,11 +77,20 @@ C 播放器和 `mpv` 支持以下实时控制。`ffplay` 提供基本循环、�
 - `t`：追加 +15 分钟定时淡出
 - `q` / `Ctrl+C`：立即干净退出
 
+## 媒体接口（MPRIS）
+
+播放时会在会话总线注册 `org.mpris.MediaPlayer2.wnoise`，iNiR 等桌面壳的媒体控件、媒体键以及 `playerctl --player=wnoise` 都能识别当前播放的白噪音。
+
+- 元数据：标题（混音时为各层名称以 ` + ` 连接）、`wnoise`、标签列表（混音时为「混音」）、文件地址与单轨时长；播放位置按循环取模
+- 支持的控制：播放 / 暂停、音量、单轨模式的上一条 / 下一条、停止
+- 需要 Python 的 D-Bus 绑定（Arch 上安装 `python-dbus` 和 `python-gobject`，或 `pip install '.[mpris]'`）；缺少时自动跳过，不影响播放。设置 `WHITENOISE_MPRIS=0` 可关闭
+
 ## 环境变量
 
 - `WHITENOISE_DIR`：自定义默认音库路径
 - `WHITENOISE_PLAYER`：设为 `mpv` 可跳过 C 后端
 - `WHITENOISE_AO`：C 后端支持 `pulse`（默认）和 `null`（无声测试）。其他值由 `mpv` 的 `--ao` 处理
+- `WHITENOISE_MPRIS`：设为 `0` 时不注册 MPRIS 媒体接口
 
 ## 开发
 
