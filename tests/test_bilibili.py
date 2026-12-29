@@ -70,6 +70,12 @@ class BilibiliHelperTests(unittest.TestCase):
         self.assertLessEqual(len(long_stem.encode("utf-8")), 200)
         self.assertEqual(safe_stem("...", "BV1hmWw6HEiK"), "BV1hmWw6HEiK")
 
+    def test_cookie_globs_cover_macos_firefox(self):
+        self.assertIn(
+            "~/Library/Application Support/Firefox/Profiles/*/cookies.sqlite",
+            bilibili.COOKIE_GLOBS,
+        )
+
     def test_choose_audio_stream_prefers_highest_bitrate_aac(self):
         stream = choose_audio_stream({
             "dash": {

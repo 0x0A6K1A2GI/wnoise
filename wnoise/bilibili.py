@@ -31,6 +31,7 @@ COOKIE_GLOBS = (
     "~/.mozilla/firefox/*/cookies.sqlite",
     "~/.var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite",
     "~/snap/firefox/common/.mozilla/firefox/*/cookies.sqlite",
+    "~/Library/Application Support/Firefox/Profiles/*/cookies.sqlite",
 )
 WANTED_COOKIES = (
     "SESSDATA", "bili_jct", "DedeUserID", "buvid3", "buvid4",
