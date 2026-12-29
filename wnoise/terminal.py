@@ -489,10 +489,27 @@ def render_picker(
 SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
+def _wrapped_rows(line: str, cols: int) -> int:
+    rows = 1
+    used = 0
+    for ch in SGR_RE.sub("", line):
+        width = char_width(ch)
+        if width == 0:
+            continue
+        if used + width > cols:
+            rows += 1
+            used = 0
+        used += width
+    return rows
+
+
 def reflowed_rows(lines: Sequence[str], cols: int) -> int:
-    """终端变窄后旧内容被软换行占用的物理行数（用于修正光标位置）。"""
+    """终端变窄后旧内容被软换行占用的物理行数（用于修正光标位置）。
+
+    宽字符不能跨行拆分，所以逐字符累计宽度：行尾剩 1 列时放不下 2 列宽的汉字，会提前换行。
+    """
     cols = max(1, cols)
-    return sum(max(1, (display_width(SGR_RE.sub("", line)) + cols - 1) // cols) for line in lines)
+    return sum(_wrapped_rows(line, cols) for line in lines)
 
 
 def _draw_block(out: Any, lines: list[str], previous: int) -> None:

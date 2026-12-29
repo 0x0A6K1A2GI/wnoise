@@ -178,6 +178,16 @@ class TextHelperTests(unittest.TestCase):
         self.assertEqual(reflowed_rows(["雪" * 3], 6), 1)
         self.assertEqual(reflowed_rows(["雪" * 4], 6), 2)
 
+    def test_reflowed_rows_handles_wide_characters_at_odd_columns(self):
+        # 21 个双宽字符在 21 列里每行只能放 10 个（剩 1 列放不下下一个），共占 3 行。
+        self.assertEqual(reflowed_rows(["雪" * 21], 21), 3)
+        self.assertEqual(reflowed_rows(["\x1b[1m" + "雪" * 21 + "\x1b[0m"], 21), 3)
+        self.assertEqual(reflowed_rows(["雪" * 10], 21), 1)
+        self.assertEqual(reflowed_rows(["雪" * 11], 21), 2)
+        self.assertEqual(reflowed_rows(["a" + "雪" * 10], 21), 1)
+        self.assertEqual(reflowed_rows(["a" + "雪" * 11], 21), 2)
+        self.assertEqual(reflowed_rows(["雪" * 3], 5), 2)
+
 
 class ResizeRedrawTests(unittest.TestCase):
     def make_layer(self, name, volume=80):
