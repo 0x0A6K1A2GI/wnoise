@@ -1,12 +1,25 @@
 PKG_CONFIG ?= pkg-config
-AUDIO_LIBS = libavformat libavcodec libavutil libswresample libpulse-simple
+FFMPEG_LIBS = libavformat libavcodec libavutil libswresample
 CFLAGS ?= -O2
+
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+AUDIO_SRC = native/output_coreaudio.c
+AUDIO_CFLAGS = -pthread
+AUDIO_LIBS =
+AUDIO_LDFLAGS = -framework AudioToolbox -framework CoreFoundation
+else
+AUDIO_SRC = native/output_pulse.c
+AUDIO_CFLAGS =
+AUDIO_LIBS = libpulse-simple
+AUDIO_LDFLAGS =
+endif
 
 .PHONY: c-player
 c-player: build/wnoise-player
 
-build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/decoder.h native/m4a.h
+build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC)
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra \
-		$$($(PKG_CONFIG) --cflags $(AUDIO_LIBS)) $(filter %.c,$^) \
-		$(LDFLAGS) $$($(PKG_CONFIG) --libs $(AUDIO_LIBS)) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) -std=c11 -Wall -Wextra \
+		$$($(PKG_CONFIG) --cflags $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(filter %.c,$^) \
+		$(LDFLAGS) $$($(PKG_CONFIG) --libs $(FFMPEG_LIBS) $(AUDIO_LIBS)) $(AUDIO_LDFLAGS) -o $@

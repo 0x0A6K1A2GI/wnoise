@@ -21,6 +21,21 @@ class PlaybackError(Exception):
     """播放器无法启动或建立控制连接。"""
 
 
+MPV_SOCKET_PATH_MAX = 100  # macOS sockaddr_un.sun_path 上限 104 字节，预留终止符和余量
+
+
+def mpv_socket_dir() -> tempfile.TemporaryDirectory:
+    """为 mpv IPC 创建临时目录；系统临时目录路径过长时退到 /tmp。"""
+    directory = tempfile.TemporaryDirectory(prefix="wnoise-")
+    if len(os.fsencode(str(Path(directory.name) / "mpv.sock"))) <= MPV_SOCKET_PATH_MAX:
+        return directory
+    fallback = Path("/tmp")
+    if fallback.is_dir() and os.access(fallback, os.W_OK):
+        directory.cleanup()
+        return tempfile.TemporaryDirectory(prefix="wnoise-", dir=fallback)
+    return directory
+
+
 class LayerControls(ABC):
     def __init__(self, track: Track, volume: int):
         self.track = track
@@ -78,7 +93,7 @@ class FallbackLayer(LayerControls):
         self._gain_db = gain_db
         gain_filter = f"volume={gain_db:.2f}dB" if gain_db else None
         if self.use_mpv:
-            self._tmp_dir = tempfile.TemporaryDirectory(prefix="wnoise-")
+            self._tmp_dir = mpv_socket_dir()
             self.sock_path = Path(self._tmp_dir.name) / "mpv.sock"
             cmd = [
                 "mpv",

@@ -19,6 +19,8 @@ def default_library_dir() -> Path:
     source_dir = Path(__file__).resolve().parents[1]
     if source_dir.parts[-3:] == ("Assets", "tools", "whitenoise"):
         return source_dir.parent.parent / "audio"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "wnoise"
     return Path.home() / ".local" / "share" / "wnoise"
 
 

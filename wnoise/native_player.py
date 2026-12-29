@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -23,7 +24,7 @@ class NativePlayer:
         self.control: socket.socket | None = None
 
     def start(self, layers: Sequence[NativeLayer], gains: Sequence[float]) -> None:
-        self.control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with child:
             fd = child.fileno()
             command = [self.executable, str(fd), self.output]
@@ -37,20 +38,43 @@ class NativePlayer:
         self._expect_ready()
         self.control.settimeout(0.25)
 
+    def _recv_exact(self, size: int) -> bytes:
+        assert self.control is not None
+        chunks: list[bytes] = []
+        remaining = size
+        while remaining:
+            data = self.control.recv(remaining)
+            if not data:
+                if not chunks:
+                    return b""
+                raise PlaybackError("C 播放器连接已中断。")
+            chunks.append(data)
+            remaining -= len(data)
+        return b"".join(chunks)
+
+    def _recv_message(self) -> bytes:
+        header = self._recv_exact(4)
+        if not header:
+            return b""
+        (length,) = struct.unpack(">I", header)
+        return self._recv_exact(length)
+
     def _expect_ready(self) -> None:
         assert self.control is not None
         try:
-            response = self.control.recv(256).decode(errors="replace")
+            response = self._recv_message().decode(errors="replace")
         except TimeoutError as error:
             raise PlaybackError("C 播放器响应超时。") from error
+        except OSError as error:
+            raise PlaybackError(f"C 播放器：{error}") from error
         if response != "ok":
             detail = response.removeprefix("error ") or "进程已退出"
             raise PlaybackError(f"C 播放器：{detail}")
 
     def send(self, command: bytes) -> None:
         assert self.control is not None
-        # 每次 send 都是一条消息，路径中的空格和换行不会拆成多条命令。
-        self.control.send(command)
+        # 4 字节大端长度前缀分帧，路径中的空格和换行不会拆成多条命令。
+        self.control.sendall(struct.pack(">I", len(command)) + command)
 
     def replace(self, layer: NativeLayer) -> None:
         assert self.control is not None
@@ -109,12 +133,41 @@ class NativeLayer(LayerControls):
         self.native_player.replace(self)
 
 
+HELPER_PROTOCOL = 2
+
+
+def helper_protocol_supported(executable: str) -> bool:
+    """确认 wnoise-player 支持当前控制协议；旧版 helper 直接跳过，避免启动时等待超时。"""
+    try:
+        result = subprocess.run(
+            [executable, "--protocol"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            env=audio_process_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == str(HELPER_PROTOCOL)
+
+
+def _platform_output() -> tuple[str, set[str]]:
+    if sys.platform == "darwin":
+        return "coreaudio", {"coreaudio", "null"}
+    return "pulse", {"pulse", "null"}
+
+
 def selected_native_player() -> NativePlayer | None:
-    if sys.platform != "linux" or os.environ.get("WHITENOISE_PLAYER") == "mpv":
+    if sys.platform not in ("linux", "darwin") or os.environ.get("WHITENOISE_PLAYER") == "mpv":
         return None
-    output = os.environ.get("WHITENOISE_AO") or "pulse"
-    if output not in {"pulse", "null"}:
+    default_output, allowed = _platform_output()
+    output = os.environ.get("WHITENOISE_AO") or default_output
+    if output not in allowed:
         return None  # mpv 支持更多输出驱动，沿用用户选择的驱动。
     built = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
-    executable = shutil.which(str(built)) or shutil.which("wnoise-player")
-    return NativePlayer(executable, output) if executable else None
+    for candidate in (str(built), "wnoise-player"):
+        executable = shutil.which(candidate)
+        if executable and helper_protocol_supported(executable):
+            return NativePlayer(executable, output)
+    return None
