@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import select
 import shutil
 import sys
@@ -485,6 +486,41 @@ def render_picker(
     return _library_frame(tracks, lib_dir, last_played, width, height, state=state)
 
 
+SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _wrapped_rows(line: str, cols: int) -> int:
+    rows = 1
+    used = 0
+    for ch in SGR_RE.sub("", line):
+        width = char_width(ch)
+        if width == 0:
+            continue
+        if used + width > cols:
+            rows += 1
+            used = 0
+        used += width
+    return rows
+
+
+def reflowed_rows(lines: Sequence[str], cols: int) -> int:
+    """终端变窄后旧内容被软换行占用的物理行数（用于修正光标位置）。
+
+    宽字符不能跨行拆分，所以逐字符累计宽度：行尾剩 1 列时放不下 2 列宽的汉字，会提前换行。
+    """
+    cols = max(1, cols)
+    return sum(_wrapped_rows(line, cols) for line in lines)
+
+
+def _clear_rows(lines: Sequence[str], last_cols: int, drawn: int) -> int:
+    """退出清理时要擦除的行数；若终端列宽已变化，按当前列宽重新计算软换行后的行数。"""
+    if lines and last_cols:
+        cols = terminal_size()[0]
+        if cols != last_cols:
+            return reflowed_rows(lines, cols)
+    return drawn
+
+
 def _draw_block(out: Any, lines: list[str], previous: int) -> None:
     if previous:
         out.write(f"\x1b[{previous}A")
@@ -522,6 +558,8 @@ def pick_tracks(
     state = PickerState(len(tracks))
     out = sys.stdout
     drawn = 0
+    last_lines: list[str] = []
+    last_cols = 0
     out.write("\x1b[?25l")
     out.flush()
     try:
@@ -532,8 +570,15 @@ def pick_tracks(
                 size = terminal_size()
                 if dirty or size != last_size:
                     lines = render_picker(tracks, lib_dir, last_played, state, *size)
-                    _draw_block(out, lines, drawn)
+                    if last_lines and size[0] < last_cols:
+                        # 窗口变窄时终端会重排旧行，按重排后的实际行数清掉再重画。
+                        _clear_block(out, reflowed_rows(last_lines, size[0]))
+                        _draw_block(out, lines, 0)
+                    else:
+                        _draw_block(out, lines, drawn)
                     drawn = len(lines)
+                    last_lines = lines
+                    last_cols = size[0]
                     last_size = size
                     dirty = False
                 key = term.read_key(0.25)
@@ -559,7 +604,7 @@ def pick_tracks(
                     if index < state.count:
                         state.cursor = index
     finally:
-        _clear_block(out, drawn)
+        _clear_block(out, _clear_rows(last_lines, last_cols, drawn))
         out.write("\x1b[?25h")
         out.flush()
 
@@ -577,6 +622,8 @@ class PlaybackView:
         self.mix_mode = mix_mode
         self.backend = backend
         self.drawn = 0
+        self._last_lines: list[str] = []
+        self._last_cols = 0
 
     def _volume_segments(self, layer: LayerControls, bar_width: int) -> list[Segment]:
         filled = int(round(clamp_vol(layer.base_volume) / MAX_VOL * bar_width))
@@ -658,15 +705,25 @@ class PlaybackView:
         return lines
 
     def draw(self, *, elapsed: float, remaining: float | None, selected: int) -> None:
-        width = max(1, terminal_size()[0] - 1)
+        cols = terminal_size()[0]
+        width = max(1, cols - 1)
         lines = self.render(elapsed=elapsed, remaining=remaining, selected=selected, width=width)
-        _draw_block(sys.stdout, lines, self.drawn)
+        if self._last_lines and cols < self._last_cols:
+            # 窗口变窄时旧状态行会被软换行成更多物理行，按实际行数清掉再重画。
+            _clear_block(sys.stdout, reflowed_rows(self._last_lines, cols))
+            _draw_block(sys.stdout, lines, 0)
+        else:
+            _draw_block(sys.stdout, lines, self.drawn)
         self.drawn = len(lines)
+        self._last_lines = list(lines)
+        self._last_cols = cols
 
     def close(self) -> None:
         out = sys.stdout
-        _clear_block(out, self.drawn)
+        _clear_block(out, _clear_rows(self._last_lines, self._last_cols, self.drawn))
         self.drawn = 0
+        self._last_lines = []
+        self._last_cols = 0
 
 
 # ---------------------------------------------------------------------------

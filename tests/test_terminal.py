@@ -1,13 +1,18 @@
+import io
 import re
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from wnoise.library import Track
 from wnoise.terminal import (
     PickerState,
     PlaybackView,
     display_width,
+    pick_tracks,
+    reflowed_rows,
     render_picker,
     set_color_mode,
     truncate_display,
@@ -167,6 +172,128 @@ class TextHelperTests(unittest.TestCase):
     def test_truncate_respects_wide_characters(self):
         self.assertEqual(truncate_display("雪夜", 4), "雪夜")
         self.assertEqual(truncate_display("雪夜风", 4), "雪…")
+
+    def test_reflowed_rows_counts_soft_wrapped_and_styled_lines(self):
+        self.assertEqual(reflowed_rows(["x" * 10, "abc", ""], 5), 4)
+        self.assertEqual(reflowed_rows(["\x1b[1m" + "x" * 10 + "\x1b[0m"], 6), 2)
+        self.assertEqual(reflowed_rows(["雪" * 3], 6), 1)
+        self.assertEqual(reflowed_rows(["雪" * 4], 6), 2)
+
+    def test_reflowed_rows_handles_wide_characters_at_odd_columns(self):
+        # 21 个双宽字符在 21 列里每行只能放 10 个（剩 1 列放不下下一个），共占 3 行。
+        self.assertEqual(reflowed_rows(["雪" * 21], 21), 3)
+        self.assertEqual(reflowed_rows(["\x1b[1m" + "雪" * 21 + "\x1b[0m"], 21), 3)
+        self.assertEqual(reflowed_rows(["雪" * 10], 21), 1)
+        self.assertEqual(reflowed_rows(["雪" * 11], 21), 2)
+        self.assertEqual(reflowed_rows(["a" + "雪" * 10], 21), 1)
+        self.assertEqual(reflowed_rows(["a" + "雪" * 11], 21), 2)
+        self.assertEqual(reflowed_rows(["雪" * 3], 5), 2)
+
+
+class ResizeRedrawTests(unittest.TestCase):
+    def make_layer(self, name, volume=80):
+        track = Track(1, "a.wav", Path("/tmp/a.wav"), name, 0, 60, volume)
+        return SimpleNamespace(track=track, base_volume=volume, paused=False, muted=False, fade_scale=1.0)
+
+    def test_narrowing_clears_reflowed_rows_before_redrawing(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            sizes = iter([(120, 40), (80, 40)])
+            with patch("wnoise.terminal.terminal_size", side_effect=lambda: next(sizes)), \
+                    patch("wnoise.terminal._draw_block") as draw, \
+                    patch("wnoise.terminal._clear_block") as clear, \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                first_lines = list(view._last_lines)
+                view.draw(elapsed=1, remaining=None, selected=0)
+            expected = reflowed_rows(first_lines, 80)
+            self.assertGreater(expected, len(first_lines))
+            clear.assert_called_once()
+            self.assertEqual(clear.call_args.args[1], expected)
+            self.assertEqual(draw.call_args_list[-1].args[2], 0)
+            self.assertEqual(view.drawn, 3)
+        finally:
+            set_color_mode(None)
+
+    def test_widening_redraws_in_place(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            sizes = iter([(80, 40), (120, 40)])
+            with patch("wnoise.terminal.terminal_size", side_effect=lambda: next(sizes)), \
+                    patch("wnoise.terminal._draw_block") as draw, \
+                    patch("wnoise.terminal._clear_block") as clear, \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                view.draw(elapsed=1, remaining=None, selected=0)
+            clear.assert_not_called()
+            self.assertEqual(draw.call_args_list[-1].args[2], 3)
+        finally:
+            set_color_mode(None)
+
+    def test_close_after_narrowing_clears_reflowed_rows(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            with patch("wnoise.terminal.terminal_size", return_value=(120, 40)), \
+                    patch("wnoise.terminal._draw_block"), \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                first_lines = list(view._last_lines)
+            with patch("wnoise.terminal.terminal_size", return_value=(80, 40)), \
+                    patch("wnoise.terminal._clear_block") as clear:
+                view.close()
+            expected = reflowed_rows(first_lines, 80)
+            self.assertGreater(expected, 3)
+            clear.assert_called_once()
+            self.assertEqual(clear.call_args.args[1], expected)
+            self.assertEqual(view.drawn, 0)
+            self.assertEqual(view._last_lines, [])
+        finally:
+            set_color_mode(None)
+
+    def test_close_with_same_width_clears_drawn_rows(self):
+        set_color_mode(False)
+        try:
+            view = PlaybackView([self.make_layer("雪" * 60)], mix_mode=False, backend="C 混音播放器")
+            with patch("wnoise.terminal.terminal_size", return_value=(120, 40)), \
+                    patch("wnoise.terminal._draw_block"), \
+                    patch("wnoise.terminal._clear_block") as clear, \
+                    redirect_stdout(io.StringIO()):
+                view.draw(elapsed=0, remaining=None, selected=0)
+                view.close()
+            clear.assert_called_once()
+            self.assertEqual(clear.call_args.args[1], 3)
+        finally:
+            set_color_mode(None)
+
+    def test_picker_exit_after_narrowing_clears_reflowed_rows(self):
+        class FakeTerminalInput:
+            def __init__(self):
+                self.keys = [None, "q"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read_key(self, timeout):
+                return self.keys.pop(0) if self.keys else None
+
+        tracks = make_tracks(2)
+        lines = ["雪" * 50, "b", "c"]
+        with patch("wnoise.terminal.terminal_size", side_effect=[(120, 40), (120, 40), (60, 40)]), \
+                patch("wnoise.terminal.TerminalInput", return_value=FakeTerminalInput()), \
+                patch("wnoise.terminal.render_picker", return_value=lines), \
+                patch("wnoise.terminal._draw_block"), \
+                patch("wnoise.terminal._clear_block") as clear, \
+                redirect_stdout(io.StringIO()):
+            result = pick_tracks(tracks, Path("/tmp/lib"), None)
+        self.assertIsNone(result)
+        clear.assert_called_once()
+        self.assertEqual(clear.call_args.args[1], reflowed_rows(lines, 60))
 
 
 if __name__ == "__main__":
