@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+from .background import STATUS, STOP, BackgroundPlayback, background_request, launch_background
 from .bilibili import (
     BilibiliError,
     download_audio,
@@ -181,7 +182,7 @@ def cmd_play(args: argparse.Namespace) -> int:
     timer = parse_timer(args.timer)
     return run_session(
         [LayerConfig(track, volume)], tracks, args.dir, timer,
-        mix_mode=False, normalize=not args.no_normalize,
+        mix_mode=False, normalize=not args.no_normalize, background=args.background_session,
     )
 
 
@@ -189,7 +190,20 @@ def cmd_mix(args: argparse.Namespace) -> int:
     tracks, _ = scan_library(args.dir)
     layers = layer_configs_for_targets(tracks, args.targets)
     timer = parse_timer(args.timer)
-    return run_session(layers, tracks, args.dir, timer, mix_mode=True, normalize=not args.no_normalize)
+    return run_session(
+        layers, tracks, args.dir, timer,
+        mix_mode=True, normalize=not args.no_normalize, background=args.background_session,
+    )
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    message(background_request(STATUS) or "没有正在运行的后台播放")
+    return 0
+
+
+def cmd_stop(_args: argparse.Namespace) -> int:
+    message(background_request(STOP) or "没有正在运行的后台播放")
+    return 0
 
 
 def cmd_interactive(lib_dir: Path, *, normalize: bool) -> int:
@@ -360,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "常用命令\n"
             "  wnoise                    打开音库，按 / 搜索\n"
-            "  wnoise play 雨声 -t 30m   播放半小时后淡出\n"
+            "  wnoise play 雨声 -b -t 30m  在后台播放半小时后淡出\n"
             "  wnoise mix 1:70 2:40      叠加两层声音"
         ),
         description="自动无缝循环播放白噪音的轻量 CLI 工具，支持随时添加音频、混音叠层与定时淡出。",
@@ -382,9 +396,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_mix.add_argument("-t", "--timer", help="定时停止并淡出")
     p_mix.set_defaults(func=cmd_mix)
     for playback_parser in (p_play, p_mix):
+        playback_parser.add_argument("-b", "--background", action="store_true", help="在后台播放，可关闭终端")
         playback_parser.add_argument(
             "--no-normalize", action="store_true", default=argparse.SUPPRESS, help=normalize_help
         )
+
+    p_status = sub.add_parser("status", parents=[sub_common], help="查看后台播放状态")
+    p_status.set_defaults(func=cmd_status)
+    p_stop = sub.add_parser("stop", parents=[sub_common], help="停止后台播放")
+    p_stop.set_defaults(func=cmd_stop)
 
     p_add = sub.add_parser("add", parents=[sub_common], help="往音库添加本地音频文件")
     p_add.add_argument("file", help="要添加的音频文件路径")
@@ -436,7 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, background: BackgroundPlayback | None = None) -> int:
     # argparse 在解析 --help 时直接退出，需要提前确定帮助页配色。
     argv = sys.argv[1:] if argv is None else argv
     set_color_mode(False if "--no-color" in argv else None)
@@ -447,14 +467,26 @@ def main(argv: list[str] | None = None) -> int:
         args.dir = Path(args.dir).expanduser().resolve()
         if args.command is None:
             return cmd_interactive(args.dir, normalize=not args.no_normalize)
+        if getattr(args, "background", False) and background is None:
+            code, detail = launch_background(argv)
+            for line in detail.splitlines():
+                message(line, error=bool(code))
+            return code
+        args.background_session = background
         return args.func(args)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
     except (LibraryError, PlaybackError, BilibiliError, OSError) as error:
-        for line in str(error).splitlines():
-            message(line, error=True)
+        if background:
+            background.report(1, str(error))
+        else:
+            for line in str(error).splitlines():
+                message(line, error=True)
         return 1
     except ValueError as e:
-        message(f"参数错误：{e}", error=True)
+        if background:
+            background.report(2, f"参数错误：{e}")
+        else:
+            message(f"参数错误：{e}", error=True)
         return 2

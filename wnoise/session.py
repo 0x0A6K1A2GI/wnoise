@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 
+from .background import BackgroundPlayback
 from .browser import Browser
 from .library import Track, remember_track
 from .loudness import LoudnessNormalizer
@@ -32,6 +33,10 @@ class LayerConfig:
     track: Track
     volume: int
     muted: bool = False
+
+
+def describe_layers(player: Playback) -> str:
+    return " + ".join(f"{clean(layer.track.name)}({layer.base_volume}%)" for layer in player.layers)
 
 
 @contextmanager
@@ -199,10 +204,9 @@ class Session:
             self.browsing = False
             self.browser.selected = {layer.track.index for layer in p.layers} if p.mix else set()
         if not self.panel and not old:
-            names = " + ".join(f"{clean(layer.track.name)}({layer.base_volume}%)" for layer in p.layers)
             timer_note = f"，定时 {format_duration(self.timer)}" if self.timer else ""
             kind = "混音" if p.mix else "循环"
-            print(f"{kind}播放已启动（{p.backend}）：{names}{timer_note}", flush=True)
+            print(f"{kind}播放已启动（{p.backend}）：{describe_layers(p)}{timer_note}", flush=True)
 
     def apply_selection(self) -> None:
         chosen = self.browser.chosen()
@@ -380,6 +384,7 @@ def run_session(
     mix_mode: bool,
     normalize: bool = True,
     cursor: int = 0,
+    background: BackgroundPlayback | None = None,
 ) -> int:
     if configs:
         cursor = configs[0].track.index - 1
@@ -394,7 +399,7 @@ def run_session(
             cleanup.callback(signal.signal, signum, previous)
         configure()
         term = TerminalInput()
-        if supports_panel():
+        if background is None and supports_panel():
             cleanup.enter_context(term)
         if term.enabled:
             session.panel = cleanup.enter_context(InlinePanel())
@@ -413,6 +418,16 @@ def run_session(
             session.poll_media()
             if session.exit_reason:
                 break
+            if background:
+                status = "正在准备后台播放"
+                if player := session.player:
+                    state = "后台已暂停" if player.paused else "后台播放中"
+                    timer = f"，{player.timer}" if player.timer else ""
+                    status = f"{state}（{player.backend}）：{describe_layers(player)}{timer}"
+                    background.report(0, status)
+                if background.poll(status):
+                    session.exit_reason = "后台播放已停止"
+                    break
             session.draw()
             # 仅播放页有动态频谱时提高刷新率，其余界面保留低频轮询。
             animate = not session.browsing and not session.overlay and session.player and session.player.visualizing

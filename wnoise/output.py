@@ -23,7 +23,7 @@ class HelpFormatter(argparse.RawDescriptionHelpFormatter):
     def _format_action(self, action):
         if isinstance(action, argparse._SubParsersAction) and "play" in action.choices:
             groups = [
-                ("播放", ("play", "mix")),
+                ("播放", ("play", "mix", "status", "stop")),
                 ("音库管理", ("ls", "add", "meta", "rm", "dir")),
                 ("在线资源", ("bili",)),
             ]

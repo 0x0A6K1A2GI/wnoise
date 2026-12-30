@@ -6,6 +6,7 @@
 
 - **原生性能**：Linux（PulseAudio）与 macOS（CoreAudio）使用原生 C 混音播放器，其余情况自动回退到 `mpv`
 - **安静专注**：行内音库、实时搜索和混音台，听着一组声音就能挑选下一组
+- **后台播放**：关闭终端后继续循环或混音，随时从另一个终端查看状态或停止
 - **省心音质**：EBU R128 自动响度均衡，不同来源的白噪音听感一致
 - **B 站下载**：内置爬虫，搜索、下载、写入元数据一步完成
 - **桌面集成**：Linux 下提供 MPRIS 媒体接口，可被桌面壳、媒体键和 `playerctl` 识别
@@ -77,7 +78,7 @@ pipx install .
 ```bash
 wnoise add ~/Downloads/rain.m4a --name "夜雨" --tag "助眠,雨声" -v 75
 wnoise                                  # 打开交互式选曲界面
-wnoise play 雪夜 -v 65 -t 45m           # 播放「雪夜」，音量 65%，45 分钟后淡出停止
+wnoise play 雪夜 -b -v 65 -t 45m        # 后台播放「雪夜」，45 分钟后淡出停止
 wnoise mix 1:70 2:40 -t 1h              # 两层白噪音叠加混音，分别设为 70% 与 40%
 wnoise bili add "白噪音 雨声" -l 2       # 从 B 站搜索并下载 2 条白噪音入库
 ```
@@ -118,8 +119,8 @@ wnoise rm 2 --delete                          # 软链接只删链接，不动�
 
 | 命令 | 说明 |
 | --- | --- |
-| `wnoise play [目标] [-v 音量] [-t 定时]` | 单轨无限循环播放 |
-| `wnoise mix <目标[:音量]> ... [-t 定时]` | 多层白噪音同时循环，每层可独立指定初始音量 |
+| `wnoise play [目标] [-v 音量] [-t 定时] [-b]` | 单轨无限循环播放 |
+| `wnoise mix <目标[:音量]> ... [-t 定时] [-b]` | 多层白噪音同时循环，每层可独立指定初始音量 |
 | `wnoise`（无参数） | 交互式选曲，可单选或勾选多首混音 |
 
 定时支持 `30`、`30m`、`1h30m`、`45s`、`01:00:00` 等写法，结束前自动淡出（最长 15 秒）。加 `--no-normalize` 可按原始响度播放。
@@ -129,6 +130,19 @@ wnoise play 1 -v 65 -t 45m
 wnoise play 雪夜 -t 1h30m
 wnoise mix 1:70 2:40 -t 30m
 ```
+
+### 后台播放
+
+在 Linux 或 macOS 上，给 `play` 或 `mix` 加 `-b` / `--background`。启动命令会在播放器就绪后返回，关闭终端后声音继续播放。每个用户同时运行一个后台会话，切换前可用 `wnoise stop` 停止当前会话。
+
+```bash
+wnoise play 雨声 --background -t 45m
+wnoise status                           # 查看音轨、音量和剩余定时
+wnoise stop                             # 停止后台播放并释放播放器
+wnoise mix 1:70 2:40 -b -t 30m
+```
+
+后台会话同样支持定时和响度均衡。Linux 上启用 MPRIS 后，还可以用桌面媒体控件调节播放。
 
 ### 播放中按键
 
@@ -259,6 +273,7 @@ wnoise/
 ├── player.py         # mpv / ffplay 备用播放后端
 ├── native_player.py  # C 混音进程控制接口（长度前缀分帧）
 ├── session.py        # 播放会话、定时淡出、按键与媒体接口调度
+├── background.py     # 后台进程与本地播控
 ├── terminal.py       # 终端配色、UTF-8 按键读取与行内重绘
 ├── browser.py        # 音库浏览、搜索与勾选状态
 ├── views.py          # 音库、播放、混音和详情布局
