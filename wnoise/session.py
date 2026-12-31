@@ -17,7 +17,7 @@ from .background import BackgroundPlayback
 from .browser import Browser
 from .library import Track, remember_track
 from .native_player import NativeLayer, selected_native_player
-from .player import FallbackLayer, LayerControls, PlaybackError
+from .player import LayerControls, MpvLayer, PlaybackError
 from .terminal import (
     STYLE, InlinePanel, TerminalInput, clean, configure, format_duration, supports_panel, terminal_size,
 )
@@ -96,14 +96,13 @@ def open_playback(
                 yield native_layers, "C 混音播放器", native.is_alive
                 return
 
-    fallback_layers = [FallbackLayer(config.track, config.volume) for config in configs]
+    mpv_layers = [MpvLayer(config.track, config.volume) for config in configs]
     with ExitStack() as cleanup:
-        for layer, gain, config in zip(fallback_layers, gains, configs):
+        for layer, gain, config in zip(mpv_layers, gains, configs):
             layer.muted = config.muted
             cleanup.callback(layer.stop)
             layer.start(gain_db=gain)
-        backend = "mpv 无缝循环" if fallback_layers[0].use_mpv else "ffplay 基础循环"
-        yield fallback_layers, backend, lambda: any(layer.is_alive() for layer in fallback_layers)
+        yield mpv_layers, "mpv 无缝循环", lambda: any(layer.is_alive() for layer in mpv_layers)
 
 
 class Session:
@@ -277,13 +276,13 @@ class Session:
             # 暂停只冻结播放位置。重新追加定时后必须撤销此前的淡出。
             scale = min(1.0, p.remaining / self.fade_window) if self.fade_window else 1.0
             for layer in p.layers:
-                if not p.basic and layer.fade_scale != scale:
+                if layer.fade_scale != scale:
                     layer.set_fade(scale)
         if not self.alive():
             self.exit_reason = "播放器已退出"
 
     def pause(self, target: bool) -> None:
-        if self.player and not self.player.basic:
+        if self.player:
             for layer in self.player.layers:
                 if layer.paused != target:
                     layer.toggle_pause()
@@ -310,7 +309,7 @@ class Session:
                 self.step(1 if name == "next" else -1)
             elif name in ("playpause", "play", "pause"):
                 self.pause(not p.paused if name == "playpause" else name == "pause")
-            elif name == "volume" and not p.basic:
+            elif name == "volume":
                 p.layer.set_volume(float(command[1]) * 100)
 
         p = self.player
@@ -398,9 +397,9 @@ class Session:
         assert p is not None
         if key in (" ", "p"):
             self.pause(not p.paused)
-        elif key in ("+", "=", "UP", "-", "_", "DOWN") and not p.basic:
+        elif key in ("+", "=", "UP", "-", "_", "DOWN"):
             p.layer.nudge_volume(5 if key in ("+", "=", "UP") else -5)
-        elif key == "m" and not p.basic:
+        elif key == "m":
             p.layer.toggle_mute()
         elif key == "v" and p.spectrum:
             p.show_spectrum = not p.show_spectrum

@@ -42,14 +42,10 @@ class Playback:
         return all(layer.paused for layer in self.layers)
 
     @property
-    def basic(self) -> bool:
-        return self.backend.startswith("ffplay")
-
-    @property
     def timer(self) -> str:
         if self.remaining is None:
             return ""
-        if self.layer.fade_scale < 1 and not self.basic:
+        if self.layer.fade_scale < 1:
             return f"淡出 {self.layer.fade_scale:.0%} · {format_duration(self.remaining)}"
         return "定时 " + format_duration(self.remaining)
 
@@ -252,18 +248,13 @@ class View:
         note = f"{len(p.layers)} 层" if p.mix else "循环"
         if p.mix and p.paused:
             note = "已暂停 · " + note
-        if p.basic:
-            note = "ffplay 基础" if self.tiny else note + " · ffplay 基础"
         head = [self.heading(title, note)] if h >= 4 else []
         foot = [self.line(notice, S.warm)] if notice else []
         if h >= 5:
-            keys = [("Esc", "音库")]
-            if not p.basic:
-                keys += [("空格", "继续" if p.paused else "暂停"), ("↑↓", "音量")]
-            keys += [("←→", "选层" if p.mix else "切歌")]
-            if not p.basic:
-                keys.append(("m", "静音"))
-            keys.extend([("t", "+15m"), ("q", "退出")])
+            keys = [
+                ("Esc", "音库"), ("空格", "继续" if p.paused else "暂停"), ("↑↓", "音量"),
+                ("←→", "选层" if p.mix else "切歌"), ("m", "静音"), ("t", "+15m"), ("q", "退出"),
+            ]
             foot.append(hints(w, keys))
 
         roomy = h >= 12 and not self.compact
@@ -347,7 +338,7 @@ class View:
                     ("Enter", "播放或应用勾选组合"),
                 ] + ([("Tab", "返回播控")] if p else []) + fields
             elif p:
-                controls = [] if p.basic else [
+                controls = [
                     ("空格 / p", "暂停或继续"), ("↑↓ / + -", "音量 ±5%"), ("m", "静音"),
                 ]
                 if p.spectrum:

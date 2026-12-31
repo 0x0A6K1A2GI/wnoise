@@ -15,6 +15,7 @@ from wnoise.native_player import HELPER_PROTOCOL, NativeLayer, NativePlayer, hel
 
 
 HELPER = Path(__file__).resolve().parents[1] / "build" / "wnoise-player"
+M4A_TEST_HELPER = HELPER.with_name("wnoise-player-m4a-test")
 
 
 def send_message(sock, payload):
@@ -47,12 +48,12 @@ class NativePlayerTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), str(HELPER_PROTOCOL))
         self.assertTrue(helper_protocol_supported(str(HELPER)))
 
-    def render_pcm(self, length, *layers):
+    def render_pcm(self, length, *layers, helper=HELPER):
         control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with control, child:
             control.settimeout(3)
             fd = child.fileno()
-            command = [HELPER, str(fd), "pcm", *layers]
+            command = [helper, str(fd), "pcm", *layers]
             with subprocess.Popen(command, pass_fds=(fd,), stdout=subprocess.PIPE) as player:
                 child.close()
                 try:
@@ -101,17 +102,21 @@ class NativePlayerTests(unittest.TestCase):
             self.assertEqual(self.render_pcm(len(expected), "0.5", tracks[0], "1", tracks[1]), expected)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is needed to encode the AAC fixture")
+    @unittest.skipUnless(M4A_TEST_HELPER.is_file(), "run make test-native to test the M4A parser")
     def test_m4a_matches_ffmpeg_across_loop_boundaries(self):
         with TemporaryDirectory() as directory:
             track = Path(directory) / "short.m4a"
+            # 使用整 AAC 帧和精确的时间基，生成原生解析器支持的单段 edit list。
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                 "sine=frequency=473:sample_rate=44100:duration=0.117",
-                 "-ac", "2", "-c:a", "aac", "-movflags", "+faststart", track],
+                 "sine=frequency=473:sample_rate=44100:duration=0.15",
+                 "-af", "atrim=end_sample=5120", "-ac", "2", "-c:a", "aac",
+                 "-movie_timescale", "44100", "-movflags", "+faststart", track],
                 check=True, timeout=10,
             )
-            # 同一份 AAC 数据，通过 .mp4 路径进入 FFmpeg 解复用。采集跨过多个循环。
+            # 测试版只允许自写解复用，普通版通过 .mp4 路径进入 FFmpeg 解复用。
             reference = track.with_suffix(".mp4")
             reference.symlink_to(track)
             length = 20000 * struct.calcsize("=ff")
-            self.assertEqual(self.render_pcm(length, "1", track), self.render_pcm(length, "1", reference))
+            native = self.render_pcm(length, "1", track, helper=M4A_TEST_HELPER)
+            self.assertEqual(native, self.render_pcm(length, "1", reference))

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from wnoise.browser import Browser
 from wnoise.library import Track
-from wnoise.player import FallbackLayer
+from wnoise.player import MpvLayer
 from wnoise.terminal import (
     SGR_RE, InlinePanel, TerminalInput, configure, display_width, reflowed_rows,
     set_color_mode, truncate_display,
@@ -76,7 +76,7 @@ class ViewTests(unittest.TestCase):
     def setUp(self):
         self.tracks = make_tracks(16)
         self.tracks[1].name = "冬季小屋雪夜" * 18 + "\n\x1b[2J"
-        self.layers = [FallbackLayer(t, t.volume) for t in self.tracks]
+        self.layers = [MpvLayer(t, t.volume) for t in self.tracks]
         self.browser = Browser(self.tracks, cursor=1, selected={1, 4})
         self.mix = Playback(self.layers, "mpv", True, 14, 125, 125, 2700)
         self.single = Playback(self.layers[1:2], "C 混音播放器", False, 0, 125, 125, 2700)
@@ -131,11 +131,9 @@ class ViewTests(unittest.TestCase):
         for fragment in ("已暂停", "已静音", "淡出 50%", "00:05 / 02:00", "已播 02:05"):
             self.assertIn(fragment, text)
         layer.track.duration = None
-        self.single.backend = "ffplay 基础循环"
         text = "\n".join(view.player(self.single))
         self.assertIn("已播 02:05", text)
-        self.assertNotIn("↑↓", text)
-        self.assertNotIn("淡出", text)
+        self.assertNotIn("00:05 /", text)
 
 
 class TextHelperTests(unittest.TestCase):
@@ -181,5 +179,6 @@ class ResizeRedrawTests(unittest.TestCase):
             with self.assertRaises(RuntimeError), InlinePanel() as panel:
                 panel.draw(["雪" * 41, "b", "c"], 120, 24)
                 raise RuntimeError()
+            panel.clear(41, 20)
             clear.assert_called_once_with(out, 5)
             self.assertTrue(out.getvalue().endswith("\x1b[?25h"))

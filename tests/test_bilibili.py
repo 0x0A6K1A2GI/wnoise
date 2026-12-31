@@ -474,11 +474,12 @@ class BilibiliCliTests(unittest.TestCase):
         # 再次添加同一视频时跳过下载。
         stdout = io.StringIO()
         with patch("wnoise.bilibili.load_cookies", return_value={}), \
-                patch("wnoise.bilibili.get_video", return_value=(video, pages)), \
+                patch("wnoise.bilibili.get_video", return_value=(video, pages)) as get_details, \
                 patch("wnoise.bilibili.download_audio") as download_again, \
                 redirect_stdout(stdout):
             result = main(["bili", "add", "BV1hmWw6HEiK", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 0)
+        get_details.assert_called_once_with(bvid="BV1hmWw6HEiK", cookies={})
         download_again.assert_not_called()
         self.assertIn("已在音库中，跳过", stdout.getvalue())
 
