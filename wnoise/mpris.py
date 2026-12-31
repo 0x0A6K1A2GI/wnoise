@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Any
 
-from .player import LayerControls
+from .media_state import PlayerState, TrackInfo, clamp_volume
 
 try:
     import dbus
@@ -23,8 +21,6 @@ BUS_NAME = "org.mpris.MediaPlayer2.wnoise"
 OBJECT_PATH = "/org/mpris/MediaPlayer2"
 IFACE_ROOT = "org.mpris.MediaPlayer2"
 IFACE_PLAYER = "org.mpris.MediaPlayer2.Player"
-TRACK_PATH_PREFIX = "/org/wnoise/track/"
-MAX_VOLUME = 1.5
 
 SUPPORTED_MIME_TYPES = (
     "audio/mp4",
@@ -100,64 +96,6 @@ INTROSPECTION_XML = f"""<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object 
   </interface>
 </node>
 """
-
-
-@dataclass(frozen=True)
-class TrackInfo:
-    """当前播放内容的展示信息。track_number 变化代表切歌。"""
-
-    title: str
-    artists: tuple[str, ...]
-    album: str
-    url: str | None
-    length_us: int
-    track_number: int
-
-    @property
-    def track_id(self) -> str:
-        return f"{TRACK_PATH_PREFIX}{self.track_number}"
-
-
-@dataclass(frozen=True)
-class PlayerState:
-    info: TrackInfo
-    playback_status: str = "Playing"
-    volume: float = 0.8
-    position_us: int = 0
-    can_next: bool = False
-    can_previous: bool = False
-
-
-def now_playing(layers: Sequence[LayerControls], track_number: int) -> TrackInfo:
-    if len(layers) == 1:
-        track = layers[0].track
-        length_us = int(round(track.duration * 1_000_000)) if track.duration and track.duration > 0 else 0
-        return TrackInfo(
-            title=track.name,
-            artists=("wnoise",),
-            album=" · ".join(track.tags),
-            url=track.path.resolve().as_uri(),
-            length_us=length_us,
-            track_number=track_number,
-        )
-    return TrackInfo(
-        title=" + ".join(layer.track.name for layer in layers),
-        artists=("wnoise",),
-        album="混音",
-        url=None,
-        length_us=0,
-        track_number=track_number,
-    )
-
-
-def playback_position_us(played_seconds: float, length_us: int) -> int:
-    """播放位置（微秒）；已知时长时按循环取模。"""
-    played_us = max(0, int(played_seconds * 1_000_000))
-    return played_us % length_us if length_us > 0 else played_us
-
-
-def clamp_volume(volume: float) -> float:
-    return round(max(0.0, min(MAX_VOLUME, float(volume))), 3)
 
 
 def metadata_fields(info: TrackInfo) -> dict[str, Any]:

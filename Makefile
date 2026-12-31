@@ -24,6 +24,15 @@ endif
 .PHONY: c-player
 c-player: build/wnoise-player
 
+.PHONY: c-mpris
+c-mpris: build/wnoise-mpris
+
+build/wnoise-mpris: native/mpris.c Makefile
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra \
+		$$($(PKG_CONFIG) --cflags libsystemd) $< $(LDFLAGS) \
+		$$($(PKG_CONFIG) --libs libsystemd) -lm -o $@
+
 build/wnoise-player: native/player.c native/decoder.c native/m4a.c native/output.h native/decoder.h native/m4a.h $(AUDIO_SRC) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(AUDIO_CFLAGS) $(CAVA_CFLAGS) -std=c11 -Wall -Wextra \

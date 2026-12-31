@@ -6,18 +6,16 @@ import unittest
 from pathlib import Path
 
 from wnoise.library import Track
+from wnoise.media_state import PlayerState, clamp_volume, now_playing, playback_position_us
 from wnoise.mpris import (
     BUS_NAME,
     IFACE_PLAYER,
     IFACE_ROOT,
     OBJECT_PATH,
     MediaService,
-    PlayerState,
-    clamp_volume,
     metadata_fields,
-    now_playing,
-    playback_position_us,
 )
+from wnoise.native_mpris import NativeMediaService, find_native_mpris
 from wnoise.player import LayerControls
 
 try:
@@ -114,7 +112,7 @@ class MprisMetadataTests(unittest.TestCase):
     sys.platform == "linux" and dbus is not None and shutil.which("dbus-daemon"),
     "MPRIS 仅在 Linux 启用，且需要 dbus-python 与 dbus-daemon",
 )
-class MediaServiceBusTests(unittest.TestCase):
+class MediaServiceBusCase(unittest.TestCase):
     def setUp(self):
         self.daemon = subprocess.Popen(
             ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
@@ -124,9 +122,11 @@ class MediaServiceBusTests(unittest.TestCase):
         )
         self.address = self.daemon.stdout.readline().strip()
         self.assertTrue(self.address, "dbus-daemon 未输出地址")
-        self.service = MediaService(self.address)
+        self.service = self.create_service()
         self.assertTrue(self.service.start())
-        self.bus = dbus.bus.BusConnection(self.address)
+        from dbus.mainloop.glib import DBusGMainLoop
+
+        self.bus = dbus.bus.BusConnection(self.address, mainloop=DBusGMainLoop())
         proxy = self.bus.get_object(BUS_NAME, OBJECT_PATH)
         self.props = dbus.Interface(proxy, dbus.PROPERTIES_IFACE)
         self.player = dbus.Interface(proxy, IFACE_PLAYER)
@@ -139,6 +139,11 @@ class MediaServiceBusTests(unittest.TestCase):
             self.daemon.terminate()
             self.daemon.wait(timeout=3)
             self.daemon.stdout.close()
+
+
+class MediaServiceBusTests(MediaServiceBusCase):
+    def create_service(self):
+        return MediaService(self.address)
 
     def test_identity_and_initial_properties(self):
         self.assertEqual(str(self.props.Get(IFACE_ROOT, "Identity")), "wnoise")
@@ -228,6 +233,28 @@ class MediaServiceBusTests(unittest.TestCase):
         while self.bus.name_has_owner(BUS_NAME) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(self.bus.name_has_owner(BUS_NAME))
+
+
+@unittest.skipUnless(find_native_mpris(), "运行 make c-mpris 后检查 C 媒体服务")
+class NativeMediaServiceBusTests(MediaServiceBusCase):
+    def create_service(self):
+        return NativeMediaService(find_native_mpris(), self.address)
+
+    def test_native_backend_publishes_state_and_forwards_volume(self):
+        info = now_playing([StubLayer(make_track(1, "夜雨\n壁炉", duration=60, tags=["雨声"]))], 3)
+        self.service.update(PlayerState(info=info, playback_status="Paused", position_us=1200000, can_next=True))
+        current = self.props.GetAll(IFACE_PLAYER)
+        deadline = time.monotonic() + 2
+        while current["PlaybackStatus"] != "Paused" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            current = self.props.GetAll(IFACE_PLAYER)
+        self.assertEqual(current["PlaybackStatus"], "Paused")
+        self.assertEqual(current["Metadata"]["xesam:title"], "夜雨\n壁炉")
+        self.assertEqual(current["Metadata"]["xesam:artist"], ["wnoise"])
+        self.assertEqual(int(current["Position"]), 1200000)
+        self.assertTrue(current["CanGoNext"])
+        self.props.Set(IFACE_PLAYER, "Volume", dbus.Double(0.37))
+        self.assertEqual(self.service.poll(), [("volume", 0.37)])
 
 
 if __name__ == "__main__":

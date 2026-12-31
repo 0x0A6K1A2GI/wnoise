@@ -252,6 +252,19 @@ wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下�
 - **依赖**：`pip install '.[mpris]'`，或从系统包安装 `python-dbus` 与 `python-gobject`；缺少时自动跳过，不影响播放
 - **平台**：仅 Linux 启用，macOS 等其他平台自动跳过；设置 `WHITENOISE_MPRIS=0` 可关闭
 
+### 实验性 C 媒体服务
+
+在 Linux 安装 `libsystemd` 的开发库后，可以单独编译和启用 C 版 MPRIS。C 助手只处理 D-Bus，播放会话仍负责定时、音量和切歌。助手需要能连接到当前用户的 D-Bus 会话总线。
+
+```sh
+make c-mpris
+WHITENOISE_MPRIS=native wnoise play 1 -b
+playerctl --player=wnoise status
+wnoise stop
+```
+
+从源码运行时会自动找到 `build/wnoise-mpris`。通过 pipx 或 pip 安装时，把该可执行文件加到 `PATH`。`WHITENOISE_MPRIS=native` 只使用 C 实现，助手启动失败时声音仍会继续播放。默认仍使用 Python 版 MPRIS。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -259,7 +272,7 @@ wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下�
 | `WHITENOISE_DIR` | 平台默认音库目录 | 自定义默认音库路径 |
 | `WHITENOISE_PLAYER` | 自动 | 设为 `mpv` 可跳过 C 后端 |
 | `WHITENOISE_AO` | Linux `pulse` / macOS `coreaudio` | C 后端音频输出；也可设为 `null`（无声测试）。其他值交给 `mpv --ao` 处理 |
-| `WHITENOISE_MPRIS` | 启用 | 设为 `0` 时跳过桌面媒体接口及其 Python 依赖，降低播放进程的内存占用 |
+| `WHITENOISE_MPRIS` | 启用 | `0` 关闭桌面媒体接口；`native` 启用实验性 C 媒体服务 |
 | `WHITENOISE_COOKIES` | 匿名 | 设为 `1` 时 `wnoise bili` 读取本机 Firefox 登录 cookie |
 | `WHITENOISE_COOKIES_DB` | 自动查找 | 指定 Firefox `cookies.sqlite` 路径（别名 `BILI_COOKIES_DB`） |
 | `NO_COLOR` | 未设置 | 任意值关闭彩色输出 |
@@ -280,11 +293,14 @@ wnoise/
 ├── output.py         # 帮助、静态列表、命令反馈和下载进度
 ├── loudness.py       # EBU R128 响度分析与缓存
 ├── mpris.py          # Linux MPRIS 媒体接口
+├── media_state.py    # 两个 MPRIS 后端共用的状态
+├── native_mpris.py   # C 媒体服务控制通道
 └── bilibili.py       # Bilibili 搜索、下载与元数据
 native/
 ├── player.c          # C 播放器主循环与控制通道
 ├── decoder.c         # FFmpeg 解码与重采样
 ├── m4a.c             # AAC-LC M4A 采样表直读
+├── mpris.c           # Linux C 媒体服务
 ├── output.h          # 音频输出接口
 ├── output_pulse.c    # Linux PulseAudio 输出
 └── output_coreaudio.c # macOS AudioQueue / CoreAudio 输出

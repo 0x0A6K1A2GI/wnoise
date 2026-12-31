@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future, ThreadPoolExecutor
 
     from .mpris import MediaService
+    from .native_mpris import NativeMediaService
 
 FADE_SECONDS = 15.0
 TIMER_EXTENSION_SECONDS = 15 * 60.0
@@ -43,10 +44,24 @@ def describe_layers(player: Playback) -> str:
     return " + ".join(f"{clean(layer.track.name)}({layer.base_volume}%)" for layer in player.layers)
 
 
-def start_media_service() -> MediaService | None:
+def start_media_service(warn: Callable[[str], None]) -> MediaService | NativeMediaService | None:
     # 禁用媒体控制时无需把 D-Bus 和 PyGObject 加载进播放进程。
-    if sys.platform != "linux" or os.environ.get("WHITENOISE_MPRIS") == "0":
+    mode = os.environ.get("WHITENOISE_MPRIS")
+    if sys.platform != "linux" or mode == "0":
         return None
+    if mode == "native":
+        from .native_mpris import NativeMediaService, find_native_mpris
+
+        executable = find_native_mpris()
+        if executable is None:
+            warn("未找到 wnoise-mpris，可用 `make c-mpris` 编译。")
+            return None
+        native = NativeMediaService(executable)
+        if native.start():
+            return native
+        warn("C 媒体服务未能在当前 D-Bus 会话注册。")
+        return None
+
     from .mpris import MediaService
 
     service = MediaService()
@@ -106,7 +121,7 @@ class Session:
         self.player: Playback | None = None
         self.audio = ExitStack()
         self.gains: list[float] = []
-        self.media: MediaService | None = None
+        self.media: MediaService | NativeMediaService | None = None
         self.track_number = 0
         self.last_position = 0
         self.panel: InlinePanel | None = None
@@ -222,7 +237,7 @@ class Session:
         if not old:
             if self.timer is not None:
                 self.deadline = self.tick + self.timer
-            self.media = start_media_service()
+            self.media = start_media_service(self.warn)
         if not p.mix:
             remember_track(self.lib_dir, p.layer.track.filename)
             if self.stepping and not self.browsing and not self.browser.query:
@@ -283,7 +298,7 @@ class Session:
     def poll_media(self) -> None:
         if not self.media or not self.player:
             return
-        from .mpris import PlayerState, now_playing, playback_position_us
+        from .media_state import PlayerState, now_playing, playback_position_us
 
         for command in self.media.poll():
             p = self.player
