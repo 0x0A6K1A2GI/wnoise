@@ -10,17 +10,6 @@ import time
 from pathlib import Path
 
 from .background import STATUS, STOP, BackgroundPlayback, background_request, launch_background
-from .bilibili import (
-    BilibiliError,
-    download_audio,
-    get_audio_stream,
-    get_video,
-    get_video_tags,
-    load_cookies,
-    parse_video_target,
-    safe_stem,
-    search_videos,
-)
 from .library import (
     AUDIO_EXTS,
     LibraryError,
@@ -242,32 +231,36 @@ def _existing_bilibili_track(
 
 
 def cmd_bili_search(args: argparse.Namespace) -> int:
+    from . import bilibili
+
     keyword = args.keyword.strip()
     if not keyword:
         raise ValueError("搜索关键词不能为空")
     if args.limit < 1 or args.page < 1:
         raise ValueError("--limit 和 --page 必须大于 0")
-    videos = search_videos(keyword, limit=args.limit, page=args.page, cookies=load_cookies())
+    videos = bilibili.search_videos(keyword, limit=args.limit, page=args.page, cookies=bilibili.load_cookies())
     print_search(keyword, args.page, videos)
     return 0
 
 
 def cmd_bili_add(args: argparse.Namespace) -> int:
+    from . import bilibili
+
     target = args.target.strip()
     if not target:
         raise ValueError("下载目标不能为空")
     if args.limit < 1 or args.page < 1 or args.part < 1:
         raise ValueError("--limit、--page 和 --part 必须大于 0")
     lib_dir: Path = args.dir
-    cookies = load_cookies()
-    parsed = parse_video_target(target)
+    cookies = bilibili.load_cookies()
+    parsed = bilibili.parse_video_target(target)
     if parsed:
-        video, _ = get_video(cookies=cookies, **parsed)
+        video, _ = bilibili.get_video(cookies=cookies, **parsed)
         candidates = [video]
     else:
-        candidates = search_videos(target, limit=args.limit, page=args.page, cookies=cookies)
+        candidates = bilibili.search_videos(target, limit=args.limit, page=args.page, cookies=cookies)
         if not candidates:
-            raise BilibiliError(f"没有找到与「{target}」相关的视频。")
+            raise bilibili.BilibiliError(f"没有找到与「{target}」相关的视频。")
 
     lib_dir.mkdir(parents=True, exist_ok=True)
     added = 0
@@ -276,9 +269,9 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
         prefix = f"[{index}/{len(candidates)}] " if len(candidates) > 1 else ""
         try:
             tracks, meta = scan_library(lib_dir, probe_missing=False)
-            video, pages = get_video(bvid=candidate.bvid, cookies=cookies)
+            video, pages = bilibili.get_video(bvid=candidate.bvid, cookies=cookies)
             if args.part > len(pages):
-                raise BilibiliError(f"「{video.title}」只有 {len(pages)} 个分P，无法下载第 {args.part} P。")
+                raise bilibili.BilibiliError(f"「{video.title}」只有 {len(pages)} 个分P，无法下载第 {args.part} P。")
             page = pages[args.part - 1]
             multi_part = len(pages) > 1
             existing = _existing_bilibili_track(
@@ -291,11 +284,11 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 f"{prefix}{video.title}（{video.bvid}，"
                 f"{format_duration(page.duration or video.duration)}，UP：{video.author}）"
             )
-            stream = get_audio_stream(video.bvid, page.cid, cookies=cookies)
+            stream = bilibili.get_audio_stream(video.bvid, page.cid, cookies=cookies)
             if existing is not None:
                 dest = existing.path
             else:
-                stem = safe_stem(
+                stem = bilibili.safe_stem(
                     video.title,
                     video.bvid,
                     part=args.part if multi_part else None,
@@ -303,10 +296,10 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 )
                 dest = lib_dir / f"{stem}{stream.extension}"
                 if (dest.exists() or dest.is_symlink()) and not args.force:
-                    raise BilibiliError(f"音库里已存在同名文件：{dest.name}（如需覆盖请加 --force）")
+                    raise bilibili.BilibiliError(f"音库里已存在同名文件：{dest.name}（如需覆盖请加 --force）")
             progress = DownloadProgress()
             try:
-                size = download_audio(stream, dest, progress=progress)
+                size = bilibili.download_audio(stream, dest, progress=progress)
             finally:
                 progress.finish()
             message(f"  已下载 {size / 1048576:.1f} MB -> {dest.name}", detail=True)
@@ -314,8 +307,8 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
             duration = probed if probed is not None else (page.duration or video.duration)
             auto_tags: tuple[str, ...] = ()
             try:
-                auto_tags = get_video_tags(video.bvid, cookies=cookies)
-            except BilibiliError:
+                auto_tags = bilibili.get_video_tags(video.bvid, cookies=cookies)
+            except bilibili.BilibiliError:
                 pass
             tags = [*(args.tag or []), *auto_tags[:8]]
             entry = edit_track_metadata(
@@ -334,7 +327,7 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
                 f"时长：{format_duration(entry.get('duration'))}｜默认音量：{entry.get('volume', DEFAULT_VOL)}%｜"
                 f"标签：{' · '.join(entry.get('tags') or []) or '无'}", detail=True,
             )
-        except (BilibiliError, OSError) as error:
+        except (bilibili.BilibiliError, OSError) as error:
             failures += 1
             message(f"{prefix}下载失败：{error}", error=True)
         if len(candidates) > 1 and index < len(candidates):
@@ -342,6 +335,18 @@ def cmd_bili_add(args: argparse.Namespace) -> int:
     if failures == len(candidates):
         return 1
     return 0
+
+
+def cmd_bili(args: argparse.Namespace) -> int:
+    # 只有 B 站命令才需要加载网络依赖。
+    from .bilibili import BilibiliError
+
+    try:
+        return args.bili_func(args)
+    except BilibiliError as error:
+        for line in str(error).splitlines():
+            message(line, error=True)
+        return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -435,12 +440,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_dir.set_defaults(func=cmd_dir)
 
     p_bili = sub.add_parser("bili", parents=[sub_common], help="从 Bilibili 搜索并下载白噪音到音库")
+    p_bili.set_defaults(func=cmd_bili)
     bili_sub = p_bili.add_subparsers(dest="bili_command", required=True)
     p_bili_search = bili_sub.add_parser("search", parents=[sub_common], help="在 Bilibili 搜索白噪音视频")
     p_bili_search.add_argument("keyword", help="搜索关键词")
     p_bili_search.add_argument("-l", "--limit", type=int, default=10, help="显示条数（默认 10）")
     p_bili_search.add_argument("--page", type=int, default=1, help="结果页码（默认 1）")
-    p_bili_search.set_defaults(func=cmd_bili_search)
+    p_bili_search.set_defaults(bili_func=cmd_bili_search)
     p_bili_add = bili_sub.add_parser(
         "add", parents=[sub_common], help="下载 Bilibili 视频的音频并加入音库（支持 BV号、链接或关键词）"
     )
@@ -452,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bili_add.add_argument("-v", "--volume", type=int, help=f"默认播放音量（{volume_range}）")
     p_bili_add.add_argument("--tag", action="append", help="追加标签（可重复传入或逗号分隔）")
     p_bili_add.add_argument("--force", action="store_true", help="已在音库中时重新下载")
-    p_bili_add.set_defaults(func=cmd_bili_add)
+    p_bili_add.set_defaults(bili_func=cmd_bili_add)
     return parser
 
 
@@ -477,7 +483,7 @@ def main(argv: list[str] | None = None, *, background: BackgroundPlayback | None
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
-    except (LibraryError, PlaybackError, BilibiliError, OSError) as error:
+    except (LibraryError, PlaybackError, OSError) as error:
         if background:
             background.report(1, str(error))
         else:

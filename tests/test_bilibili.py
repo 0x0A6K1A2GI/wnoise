@@ -419,8 +419,8 @@ class BilibiliCliTests(unittest.TestCase):
     def test_search_prints_results(self):
         videos = [Video("BV1hmWw6HEiK", "世界公认白噪音雨声", "985睡务局", 2728, ("助眠",))]
         stdout = io.StringIO()
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.search_videos", return_value=videos) as search, \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.search_videos", return_value=videos) as search, \
                 redirect_stdout(stdout):
             result = main(["bili", "search", "白噪音", "-l", "3", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 0)
@@ -442,12 +442,12 @@ class BilibiliCliTests(unittest.TestCase):
             return len(b"fake-audio")
 
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.search_videos", return_value=[candidate]) as search, \
-                patch("wnoise.cli.get_video", return_value=(video, pages)), \
-                patch("wnoise.cli.get_audio_stream", return_value=stream), \
-                patch("wnoise.cli.download_audio", side_effect=fake_download) as download, \
-                patch("wnoise.cli.get_video_tags", return_value=("白噪音", "助眠", "雨声")), \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.search_videos", return_value=[candidate]) as search, \
+                patch("wnoise.bilibili.get_video", return_value=(video, pages)), \
+                patch("wnoise.bilibili.get_audio_stream", return_value=stream), \
+                patch("wnoise.bilibili.download_audio", side_effect=fake_download) as download, \
+                patch("wnoise.bilibili.get_video_tags", return_value=("白噪音", "助眠", "雨声")), \
                 patch("wnoise.cli.probe_audio", return_value=(True, 2728.0)), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             result = main([
@@ -473,9 +473,9 @@ class BilibiliCliTests(unittest.TestCase):
 
         # 再次添加同一视频时跳过下载。
         stdout = io.StringIO()
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.get_video", return_value=(video, pages)), \
-                patch("wnoise.cli.download_audio") as download_again, \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.get_video", return_value=(video, pages)), \
+                patch("wnoise.bilibili.download_audio") as download_again, \
                 redirect_stdout(stdout):
             result = main(["bili", "add", "BV1hmWw6HEiK", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 0)
@@ -495,11 +495,11 @@ class BilibiliCliTests(unittest.TestCase):
 
         def run(extra_args, pages=pages):
             stdout, stderr = io.StringIO(), io.StringIO()
-            with patch("wnoise.cli.load_cookies", return_value={}), \
-                    patch("wnoise.cli.get_video", return_value=(video, pages)), \
-                    patch("wnoise.cli.get_audio_stream", return_value=stream) as get_stream, \
-                    patch("wnoise.cli.download_audio", side_effect=fake_download) as download, \
-                    patch("wnoise.cli.get_video_tags", return_value=()), \
+            with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                    patch("wnoise.bilibili.get_video", return_value=(video, pages)), \
+                    patch("wnoise.bilibili.get_audio_stream", return_value=stream) as get_stream, \
+                    patch("wnoise.bilibili.download_audio", side_effect=fake_download) as download, \
+                    patch("wnoise.bilibili.get_video_tags", return_value=()), \
                     patch("wnoise.cli.probe_audio", return_value=(True, 60.0)), \
                     redirect_stdout(stdout), redirect_stderr(stderr):
                 result = main(["bili", "add", "BV1hmWw6HEiK", "--dir", str(self.lib_dir), *extra_args])
@@ -560,10 +560,10 @@ class BilibiliCliTests(unittest.TestCase):
         )
         stdout, stderr = io.StringIO(), io.StringIO()
         stream = AudioStream("https://cdn/a.m4a", (), 80000, "audio/mp4", "mp4a.40.2")
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.get_video", return_value=(video, pages)), \
-                patch("wnoise.cli.get_audio_stream", return_value=stream), \
-                patch("wnoise.cli.download_audio") as download, \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.get_video", return_value=(video, pages)), \
+                patch("wnoise.bilibili.get_audio_stream", return_value=stream), \
+                patch("wnoise.bilibili.download_audio") as download, \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             result = main(["bili", "add", "BV1hmWw6HEiK", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 1)
@@ -574,15 +574,15 @@ class BilibiliCliTests(unittest.TestCase):
     def test_add_rejects_missing_part_and_reports_errors(self):
         video = Video("BV1hmWw6HEiK", "单P视频", "UP", 60)
         stderr = io.StringIO()
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.get_video", return_value=(video, [VideoPage(1, 60, "P1")])), \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.get_video", return_value=(video, [VideoPage(1, 60, "P1")])), \
                 redirect_stderr(stderr):
             result = main(["bili", "add", "BV1hmWw6HEiK", "--part", "2", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 1)
         self.assertIn("只有 1 个分P", stderr.getvalue())
 
-        with patch("wnoise.cli.load_cookies", return_value={}), \
-                patch("wnoise.cli.search_videos", return_value=[]), \
+        with patch("wnoise.bilibili.load_cookies", return_value={}), \
+                patch("wnoise.bilibili.search_videos", return_value=[]), \
                 redirect_stderr(stderr):
             result = main(["bili", "add", "不存在的关键词", "--dir", str(self.lib_dir)])
         self.assertEqual(result, 1)

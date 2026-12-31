@@ -259,7 +259,7 @@ wnoise bili add "白噪音 雨声" -l 2                 # 关键词搜索并下�
 | `WHITENOISE_DIR` | 平台默认音库目录 | 自定义默认音库路径 |
 | `WHITENOISE_PLAYER` | 自动 | 设为 `mpv` 可跳过 C 后端 |
 | `WHITENOISE_AO` | Linux `pulse` / macOS `coreaudio` | C 后端音频输出；也可设为 `null`（无声测试）。其他值交给 `mpv --ao` 处理 |
-| `WHITENOISE_MPRIS` | 启用 | 设为 `0` 时不注册 MPRIS 媒体接口 |
+| `WHITENOISE_MPRIS` | 启用 | 设为 `0` 时跳过桌面媒体接口及其 Python 依赖，降低播放进程的内存占用 |
 | `WHITENOISE_COOKIES` | 匿名 | 设为 `1` 时 `wnoise bili` 读取本机 Firefox 登录 cookie |
 | `WHITENOISE_COOKIES_DB` | 自动查找 | 指定 Firefox `cookies.sqlite` 路径（别名 `BILI_COOKIES_DB`） |
 | `NO_COLOR` | 未设置 | 任意值关闭彩色输出 |

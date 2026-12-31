@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import queue
-import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -437,11 +435,3 @@ class MediaService:
         if self._object is not None:
             self._object.Seeked(dbus.Int64(position_us))
         return False
-
-
-def start_media_service() -> MediaService | None:
-    """启动 MPRIS 服务；非 Linux、缺少 D-Bus 绑定、已禁用或已有同名会话时返回 None。"""
-    if sys.platform != "linux" or os.environ.get("WHITENOISE_MPRIS") == "0" or dbus is None:
-        return None
-    service = MediaService()
-    return service if service.start() else None

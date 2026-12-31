@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
+from typing import TYPE_CHECKING
 
 from .background import BackgroundPlayback
 from .browser import Browser
 from .library import Track, remember_track
-from .loudness import LoudnessNormalizer
-from .mpris import PlayerState, now_playing, playback_position_us, start_media_service
 from .native_player import NativeLayer, selected_native_player
 from .player import FallbackLayer, LayerControls, PlaybackError
 from .terminal import (
     STYLE, InlinePanel, TerminalInput, clean, configure, format_duration, supports_panel, terminal_size,
 )
 from .views import Playback, View
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    from .mpris import MediaService
 
 FADE_SECONDS = 15.0
 TIMER_EXTENSION_SECONDS = 15 * 60.0
@@ -37,6 +41,16 @@ class LayerConfig:
 
 def describe_layers(player: Playback) -> str:
     return " + ".join(f"{clean(layer.track.name)}({layer.base_volume}%)" for layer in player.layers)
+
+
+def start_media_service() -> MediaService | None:
+    # 禁用媒体控制时无需把 D-Bus 和 PyGObject 加载进播放进程。
+    if sys.platform != "linux" or os.environ.get("WHITENOISE_MPRIS") == "0":
+        return None
+    from .mpris import MediaService
+
+    service = MediaService()
+    return service if service.start() else None
 
 
 @contextmanager
@@ -84,7 +98,7 @@ class Session:
                  timer: float | None, cursor: int):
         self.browser = Browser(tracks, cursor)
         self.lib_dir = lib_dir
-        self.normalizer = LoudnessNormalizer(lib_dir) if normalize else None
+        self.normalize = normalize
         self.timer = timer
         self.deadline: float | None = None
         self.fade_window = min(FADE_SECONDS, timer * 0.25) if timer and timer >= 5 else 0.0
@@ -92,7 +106,7 @@ class Session:
         self.player: Playback | None = None
         self.audio = ExitStack()
         self.gains: list[float] = []
-        self.media = None
+        self.media: MediaService | None = None
         self.track_number = 0
         self.last_position = 0
         self.panel: InlinePanel | None = None
@@ -101,7 +115,7 @@ class Session:
         self.scroll = 0
         self.notice = ""
         self.exit_reason = ""
-        self.worker = ThreadPoolExecutor(max_workers=1)
+        self.worker: ThreadPoolExecutor | None = None
         self.pending: list[Future[float | None]] = []
         self.request: list[LayerConfig] = []
         self.request_mix = False
@@ -111,7 +125,12 @@ class Session:
         self.audio.close()
         if self.media:
             self.media.close()
-        self.worker.shutdown(cancel_futures=True)
+        self.close_analysis_worker()
+
+    def close_analysis_worker(self) -> None:
+        if self.worker is not None:
+            self.worker.shutdown(cancel_futures=True)
+            self.worker = None
 
     def warn(self, text: str) -> None:
         if self.panel:
@@ -124,9 +143,15 @@ class Session:
         self.request_mix = mix
         self.stepping = step
         # 测量期间旧播放器仍可处理定时和媒体键。只有主线程能切换播放进程。
-        if self.normalizer:
-            # 将各层分开排队，退出时取消尚未开始的测量。
-            self.pending = [self.worker.submit(self.normalizer.gain_for, c.track) for c in configs]
+        if self.normalize:
+            from concurrent.futures import ThreadPoolExecutor
+
+            from .loudness import LoudnessNormalizer
+
+            if self.worker is None:
+                self.worker = ThreadPoolExecutor(max_workers=1)
+            normalizer = LoudnessNormalizer(self.lib_dir)
+            self.pending = [self.worker.submit(normalizer.gain_for, c.track) for c in configs]
         else:
             self.start([0.0] * len(configs))
 
@@ -134,6 +159,8 @@ class Session:
         if not self.pending or not self.pending[-1].done():
             return
         pending, self.pending = self.pending, []
+        # 一批测量完成后释放线程。切歌需要测量时再启动。
+        self.close_analysis_worker()
         try:
             gains = [future.result() for future in pending]
         except OSError as error:
@@ -256,6 +283,8 @@ class Session:
     def poll_media(self) -> None:
         if not self.media or not self.player:
             return
+        from .mpris import PlayerState, now_playing, playback_position_us
+
         for command in self.media.poll():
             p = self.player
             name = command[0]

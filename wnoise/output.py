@@ -7,14 +7,17 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from .bilibili import Video
 from .library import Track
 from .terminal import (
     STYLE as S, clean, compose, configure, display_width, format_duration, format_size,
     pad_display, right_pad, split_row, supports_panel, terminal_size, truncate_display,
 )
 from .views import View, gauge
+
+if TYPE_CHECKING:
+    from .bilibili import Video
 
 
 class HelpFormatter(argparse.RawDescriptionHelpFormatter):
